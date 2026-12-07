@@ -264,12 +264,37 @@ async function run() {
     await page.waitForFunction(() => Boolean(window.__THREE_GAME_TEST_HOOKS__), null, { timeout: 10_000 });
     const continueText = await page.locator('[data-role="title-cta-label"]').innerText();
     assert(continueText.includes('つづき'), `Returning player CTA should offer continue (got "${continueText}")`);
+    const newGameVisible = await page.locator('[data-role="title-new-game"]:not(.is-hidden)').count();
+    assert(newGameVisible === 1, 'Returning player Title screen should offer 最初から始める button');
     await page.locator('[data-role="title-cta"]').click();
     await page.waitForTimeout(200);
     const offlineVisible = await page.locator('.jh-modal-backdrop:not(.is-hidden)').count();
     assert(offlineVisible >= 1, 'Offline report modal should appear on continue after 1h away');
     await page.locator('[data-role="off-close"]').click();
     console.log('✓ Save persistence & offline progress report verified');
+
+    // Title screen "最初から始める" (New Game) flow verification
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => Boolean(window.__THREE_GAME_TEST_HOOKS__), null, { timeout: 10_000 });
+    await page.locator('[data-role="title-new-game"]').click();
+    assert(
+      (await page.locator('[data-role="title-new-confirm"]:not(.is-hidden)').count()) === 1,
+      'Clicking 最初から始める should reveal inline confirmation',
+    );
+    await page.locator('[data-role="title-new-cancel"]').click();
+    assert(
+      (await page.locator('[data-role="title-new-game"]:not(.is-hidden)').count()) === 1,
+      'Clicking やめる should restore 最初から始める button',
+    );
+    await page.locator('[data-role="title-new-game"]').click();
+    await page.locator('[data-role="title-new-do"]').click();
+    await page.waitForTimeout(200);
+    summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
+    assert(
+      summary.viewMode === 'machine' && summary.era === 1 && summary.machinesCount === 1 && summary.cash === 440,
+      `New Game should start fresh Era 1 state (got ${JSON.stringify(summary)})`,
+    );
+    console.log('✓ Title screen 最初から始める (New Game) flow verified');
 
     // Audio toggles + Milestone modal video check
     await page.locator('[data-role="bgm-btn"]').click();

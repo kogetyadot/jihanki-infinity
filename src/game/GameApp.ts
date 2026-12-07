@@ -216,6 +216,34 @@ export class GameApp {
           this.pendingOfflineReport = null;
         }
       },
+      onStartNewGame: () => {
+        void this.audio.unlock();
+        this.audio.playUiClick();
+        clearSave();
+        this.pendingOfflineReport = null;
+        this.simulation.reset(42);
+        this.simulation.startGame();
+        const st = this.simulation.getState();
+        this.prevFeverUnlocked = isFeverFeatureUnlocked(st);
+        this.prevExpansionUnlocked = isExpansionFeatureUnlocked(st);
+        this.prevMultiMachineUnlocked = isMultiMachineUiUnlocked(st);
+        this.restockCombo = 0;
+        this.doorAutoCloseTimer = 0;
+        this.manualDoorInspect = false;
+        this.isContinueAvailable = true;
+        this.viewMode = 'machine';
+        this.ui.closeDrawer();
+        this.ui.setMilestoneModalOpen(false);
+        this.audio.setEra(st.era);
+        this.cameraRig.resetOrbit();
+        this.cameraRig.setFocusMode('machine', false);
+        this.lightingRig.snapNextEnvironment();
+        this.vendingMachine.snapAnimations();
+        this.drainAndHandleEvents();
+        saveGame(st);
+        this.syncScene(0);
+        this.syncUiImmediate();
+      },
       onRestockStart: () => {
         void this.audio.unlock();
         this.restockCombo = 0;

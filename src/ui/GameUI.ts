@@ -49,6 +49,7 @@ import { ICON, IconName, MILESTONE_FALLBACK_SVG, renderDrinkSvg, TITLE_LOGO_SVG 
 
 export interface GameUICallbacks {
   onStartGame(): void;
+  onStartNewGame(): void;
   onRestockStart(): void;
   onRestockTick(): void;
   onRestockEnd(): void;
@@ -195,6 +196,10 @@ export class GameUI {
   private readonly titleLayer: HTMLDivElement;
   private readonly titleCtaBtn: HTMLButtonElement;
   private readonly titleCtaLabel: HTMLSpanElement;
+  private readonly titleNewGameBtn: HTMLButtonElement;
+  private readonly titleNewConfirmBox: HTMLDivElement;
+  private readonly titleNewDoBtn: HTMLButtonElement;
+  private readonly titleNewCancelBtn: HTMLButtonElement;
   private readonly titleBgmBtn: HTMLButtonElement;
   private readonly titleSeBtn: HTMLButtonElement;
 
@@ -387,12 +392,27 @@ export class GameUI {
           <span class="jh-cta-led"></span>
           <span data-role="title-cta-label">営業スタート</span>
         </button>
+        <button type="button" class="jh-btn jh-btn--steel jh-title-sub-cta is-hidden" data-role="title-new-game">
+          最初から始める
+        </button>
+        <div class="jh-title-confirm is-hidden" data-role="title-new-confirm">
+          <button type="button" class="jh-btn jh-btn--crimson jh-title-confirm-btn" data-role="title-new-do">
+            セーブを消して最初から始める
+          </button>
+          <button type="button" class="jh-btn jh-title-confirm-cancel" data-role="title-new-cancel">
+            やめる
+          </button>
+        </div>
       </div>
     `;
     this.root.appendChild(this.titleLayer);
 
     this.titleCtaBtn = this.titleLayer.querySelector('[data-role="title-cta"]') as HTMLButtonElement;
     this.titleCtaLabel = this.titleLayer.querySelector('[data-role="title-cta-label"]') as HTMLSpanElement;
+    this.titleNewGameBtn = this.titleLayer.querySelector('[data-role="title-new-game"]') as HTMLButtonElement;
+    this.titleNewConfirmBox = this.titleLayer.querySelector('[data-role="title-new-confirm"]') as HTMLDivElement;
+    this.titleNewDoBtn = this.titleLayer.querySelector('[data-role="title-new-do"]') as HTMLButtonElement;
+    this.titleNewCancelBtn = this.titleLayer.querySelector('[data-role="title-new-cancel"]') as HTMLButtonElement;
     this.titleBgmBtn = this.titleLayer.querySelector('[data-role="title-bgm"]') as HTMLButtonElement;
     this.titleSeBtn = this.titleLayer.querySelector('[data-role="title-se"]') as HTMLButtonElement;
 
@@ -755,7 +775,7 @@ export class GameUI {
           </div>
         </div>
         <div style="display:flex;flex-direction:column;gap:6px;">
-          <button type="button" class="jh-btn jh-btn--crimson" data-role="set-reset-init">セーブ初期化</button>
+          <button type="button" class="jh-btn jh-btn--crimson" data-role="set-reset-init">最初から始める（セーブ初期化）</button>
           <div class="is-hidden" style="display:flex;gap:8px;" data-role="set-reset-confirm">
             <button type="button" class="jh-btn jh-btn--crimson" style="flex:1;" data-role="set-reset-do">本当に初期化する（取り消し不可）</button>
             <button type="button" class="jh-btn" style="min-width:96px;" data-role="set-reset-cancel">キャンセル</button>
@@ -787,7 +807,23 @@ export class GameUI {
     // Title CTA & Audio
     this.titleCtaBtn.addEventListener('click', () => {
       this.callbacks.onUiHoverOrClick();
+      this.titleNewConfirmBox.classList.add('is-hidden');
       this.callbacks.onStartGame();
+    });
+    this.titleNewGameBtn.addEventListener('click', () => {
+      this.callbacks.onUiHoverOrClick();
+      this.titleNewGameBtn.classList.add('is-hidden');
+      this.titleNewConfirmBox.classList.remove('is-hidden');
+    });
+    this.titleNewCancelBtn.addEventListener('click', () => {
+      this.callbacks.onUiHoverOrClick();
+      this.titleNewConfirmBox.classList.add('is-hidden');
+      this.titleNewGameBtn.classList.remove('is-hidden');
+    });
+    this.titleNewDoBtn.addEventListener('click', () => {
+      this.callbacks.onUiHoverOrClick();
+      this.titleNewConfirmBox.classList.add('is-hidden');
+      this.callbacks.onStartNewGame();
     });
     this.titleBgmBtn.addEventListener('click', () => {
       this.callbacks.onUiHoverOrClick();
@@ -1249,6 +1285,13 @@ export class GameUI {
       this.mapBannerEl.classList.add('is-hidden');
 
       this.setText('titleCta', this.titleCtaLabel, isContinueAvailable ? 'つづきから営業' : '営業スタート');
+      if (!isContinueAvailable) {
+        this.titleNewGameBtn.classList.add('is-hidden');
+        this.titleNewConfirmBox.classList.add('is-hidden');
+      } else {
+        const confirming = !this.titleNewConfirmBox.classList.contains('is-hidden');
+        this.titleNewGameBtn.classList.toggle('is-hidden', confirming);
+      }
       this.titleBgmBtn.classList.toggle('is-muted', !state.settings.bgmEnabled);
       this.titleBgmBtn.setAttribute('aria-pressed', String(state.settings.bgmEnabled));
       this.titleSeBtn.classList.toggle('is-muted', !state.settings.sfxEnabled);

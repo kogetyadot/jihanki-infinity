@@ -288,6 +288,47 @@ body,
   animation: jh-led-blink 1.4s ease-in-out infinite;
 }
 
+.jh-title-sub-cta {
+  min-width: 196px;
+  min-height: 44px;
+  padding: 8px 20px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  opacity: 0.94;
+}
+
+.jh-title-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: min(360px, 92vw);
+  padding: 6px 8px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.86);
+  border: 2px solid #e2d9c8;
+  box-shadow: 0 8px 20px rgba(9, 13, 22, 0.45);
+  pointer-events: auto;
+}
+
+.jh-title-confirm-btn {
+  min-height: 44px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.jh-title-confirm-cancel {
+  min-height: 44px;
+  min-width: 78px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 800;
+}
+
 /* ==========================================================================
    Top Gameplay HUD (Japanese Enamel & LED Bezel)
    ========================================================================== */
