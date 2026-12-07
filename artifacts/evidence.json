@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "runId": "pass-3",
+  "captures": [
+    {
+      "mode": "desktop",
+      "state": "title",
+      "report": "artifacts/pass-3/desktop-title.json"
+    },
+    {
+      "mode": "desktop",
+      "state": "machine-early",
+      "report": "artifacts/pass-3/desktop-machine-early.json"
+    },
+    {
+      "mode": "desktop",
+      "state": "door-open-restock",
+      "report": "artifacts/pass-3/desktop-door-open-restock.json"
+    },
+    {
+      "mode": "desktop",
+      "state": "network-map",
+      "report": "artifacts/pass-3/desktop-network-map.json"
+    },
+    {
+      "mode": "desktop",
+      "state": "era5-cosmic",
+      "report": "artifacts/pass-3/desktop-era5-cosmic.json"
+    },
+    {
+      "mode": "desktop",
+      "state": "machine1-retrofitted",
+      "report": "artifacts/pass-3/desktop-machine1-retrofitted.json"
+    },
+    {
+      "mode": "desktop",
+      "state": "upgrade-drawer",
+      "report": "artifacts/pass-3/desktop-upgrade-drawer.json"
+    },
+    {
+      "mode": "desktop",
+      "state": "milestone-clear",
+      "report": "artifacts/pass-3/desktop-milestone-clear.json"
+    },
+    {
+      "mode": "mobile",
+      "state": "title",
+      "report": "artifacts/pass-3/mobile-title.json"
+    },
+    {
+      "mode": "mobile",
+      "state": "machine-early",
+      "report": "artifacts/pass-3/mobile-machine-early.json"
+    },
+    {
+      "mode": "mobile",
+      "state": "door-open-restock",
+      "report": "artifacts/pass-3/mobile-door-open-restock.json"
+    },
+    {
+      "mode": "mobile",
+      "state": "network-map",
+      "report": "artifacts/pass-3/mobile-network-map.json"
+    },
+    {
+      "mode": "mobile",
+      "state": "era5-cosmic",
+      "report": "artifacts/pass-3/mobile-era5-cosmic.json"
+    },
+    {
+      "mode": "mobile",
+      "state": "upgrade-drawer",
+      "report": "artifacts/pass-3/mobile-upgrade-drawer.json"
+    }
+  ],
+  "artifacts": [
+    "public/assets/textures/sky_day_tokyo.jpg",
+    "public/assets/textures/sky_cosmic_orbit.jpg",
+    "public/assets/textures/asphalt_street.jpg",
+    "public/assets/textures/sidewalk_tiles.jpg",
+    "public/assets/textures/vending_posters.jpg",
+    "public/assets/audio/bgm_street.mp3",
+    "public/assets/audio/bgm_cosmic.mp3",
+    "public/assets/video/milestone_cosmic.mp4"
+  ]
+}
