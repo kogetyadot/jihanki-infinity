@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs';
 import { chromium, devices } from '@playwright/test';
 
-const URL = process.env.GAME_URL || 'http://127.0.0.1:4173';
+const URL = process.env.PLAYTEST_URL || process.env.GAME_URL || 'http://127.0.0.1:4173';
 
 function assert(cond, msg) {
   if (!cond) {
@@ -74,7 +74,7 @@ async function run() {
     }
     console.log('✓ All 8 generated AI assets verified HTTP 200');
 
-    // Title screen check: SVG logo visible, CTA visible, no HUD before start
+    // Title screen check: SVG logo visible, CTA starts uncluttered Era 1 UI
     const titleSvgCount = await page.locator('.jh-title-logo-wrap svg').count();
     assert(titleSvgCount === 1, 'Title screen must render authored SVG logo');
     await page.locator('[data-role="title-cta"]').click();
@@ -82,96 +82,167 @@ async function run() {
 
     let summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
     assert(summary.started === true && summary.viewMode === 'machine', 'Game should transition to active machine view');
-    console.log('✓ Title -> Active Machine view transition verified');
 
-    // Manual restock press-and-hold (opens door & stocks cans)
+    // Minute-1 progressive disclosure check: ONLY 3 dock buttons, no door-btn/fever/map/switcher/era-plate
+    const starterUiState = await page.evaluate(() => {
+      const visibleDockButtons = Array.from(document.querySelectorAll('.jh-dock-console button')).filter(
+        (b) => b.getBoundingClientRect().width > 0,
+      );
+      const isHidden = (sel) => {
+        const el = document.querySelector(sel);
+        return !el || el.classList.contains('is-hidden') || el.getBoundingClientRect().width === 0;
+      };
+      return {
+        visibleDockCount: visibleDockButtons.length,
+        hasDoorBtn: Boolean(document.querySelector('[data-role="door-btn"]')),
+        feverHidden: isHidden('[data-role="fever-btn"]'),
+        mapHidden: isHidden('[data-role="map-toggle"]'),
+        switcherHidden: isHidden('[data-role="switcher"]'),
+        eraPlateHidden: isHidden('[data-role="era-plate"]'),
+        guideStepText: document.querySelector('[data-role="guide-step"]')?.textContent?.trim() ?? '',
+      };
+    });
+    assert(starterUiState.visibleDockCount === 3, `Expected 3 starter dock buttons, got ${starterUiState.visibleDockCount}`);
+    assert(!starterUiState.hasDoorBtn, 'Separate door-btn must not exist');
+    assert(starterUiState.feverHidden && starterUiState.mapHidden && starterUiState.switcherHidden && starterUiState.eraPlateHidden,
+      `Starter HUD should hide advanced controls: ${JSON.stringify(starterUiState)}`);
+    assert(starterUiState.guideStepText === 'STEP 1/3', `Expected STEP 1/3 guide, got "${starterUiState.guideStepText}"`);
+    console.log('✓ Minute-1 uncluttered 3-button dock & STEP 1/3 verified');
+
+    // STEP 1 -> collect coins -> STEP 2
+    const cashBeforeCollect = summary.cash;
+    await page.locator('[data-role="collect-btn"]').click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-role="guide-step"]')?.textContent?.trim() === 'STEP 2/3',
+      null,
+      { timeout: 10_000 },
+    );
+    summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
+    assert(summary.cash > cashBeforeCollect, 'Step 1 collect should award hopper cash');
+
+    // STEP 2 -> hold restock-btn -> door opens, cans stock, then door auto-closes -> STEP 3
     const beforeStock = summary.selectedMachineStock;
     const restockBox = await page.locator('[data-role="restock-btn"]').boundingBox();
     assert(restockBox && restockBox.height >= 44, 'Restock button height >= 44px');
     await page.mouse.move(restockBox.x + restockBox.width / 2, restockBox.y + restockBox.height / 2);
     await page.mouse.down();
-    await page.waitForTimeout(650);
-    await page.mouse.up();
-    await page.waitForTimeout(150);
-
-    summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
-    assert(summary.selectedMachineDoorOpen === true, 'Restocking should open vending door');
-    assert(summary.selectedMachineStock > beforeStock, `Stock should increase (${beforeStock} -> ${summary.selectedMachineStock})`);
-    console.log(`✓ Manual press-and-hold restock verified (stock ${beforeStock} -> ${summary.selectedMachineStock})`);
-
-    // Close door with D key and wait for real sales to occur + collect coins
-    await page.keyboard.press('d');
     await page.waitForFunction(
       () => {
         const s = window.__THREE_GAME_TEST_HOOKS__?.getStateSummary();
-        return Boolean(s && Number(s.selectedMachineLifetimeSold) > 0 && Number(s.selectedMachineUncollected) > 0);
+        return Boolean(s && s.selectedMachineDoorOpen === true && s.selectedMachineStock >= 18);
       },
       null,
       { timeout: 10_000 },
     );
+    await page.mouse.up();
+    await page.waitForFunction(
+      () =>
+        window.__THREE_GAME_TEST_HOOKS__?.getStateSummary()?.selectedMachineDoorOpen === false &&
+        document.querySelector('[data-role="guide-step"]')?.textContent?.trim() === 'STEP 3/3',
+      null,
+      { timeout: 12_000 },
+    );
     summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
-    assert(summary.selectedMachineDoorOpen === false, 'Door should close on D key');
-    assert(summary.selectedMachineLifetimeSold > 0, `Customers should buy drinks (${summary.selectedMachineLifetimeSold} sold)`);
-    assert(summary.selectedMachineUncollected > 0, `Uncollected coins should accumulate (${summary.selectedMachineUncollected})`);
+    assert(summary.selectedMachineStock > beforeStock || summary.selectedMachineStock >= summary.selectedMachineMaxStock,
+      'Manual restock should fill cans cleanly');
+    console.log('✓ STEP 1 -> 2 -> 3 onboarding & door auto-close verified');
 
-    const cashBeforeCollect = summary.cash;
-    await page.locator('[data-role="collect-btn"]').click();
-    await page.waitForTimeout(150);
-    summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
-    assert(summary.cash > cashBeforeCollect, `Collecting should raise cash (${cashBeforeCollect} -> ${summary.cash})`);
-    assert(summary.selectedMachineUncollected === 0, 'Uncollected cash should empty on collect');
-    console.log(`✓ Sales & Coin Collection verified (sold=${summary.selectedMachineLifetimeSold}, cash=${Math.floor(summary.cash)})`);
-
-    // Buy a physical 3D mod in Machine drawer -> verify 3D mod count & revenue/s grow
+    // STEP 3 -> Open curated 強化 drawer: expansion tab hidden, ZERO future-era spoilers, buy first mod
     await page.locator('[data-role="drawer-btn"]').click();
-    await page.waitForTimeout(200);
+    await page.waitForSelector('.jh-drawer.is-open', { state: 'visible', timeout: 5_000 });
+    const drawerCheck = await page.evaluate(() => {
+      const expBtn = document.querySelector('[data-tab="expansion"]');
+      const bodyText = document.querySelector('[data-role="drawer-body"]')?.textContent ?? '';
+      return {
+        expansionHidden: !expBtn || expBtn.classList.contains('is-hidden'),
+        hasSpoilers: /宇宙パワー|ワープ|空飛ぶドローン|ホログラム/.test(bodyText),
+      };
+    });
+    assert(drawerCheck.expansionHidden, 'Expansion tab must stay hidden at start of Era 1');
+    assert(!drawerCheck.hasSpoilers, 'Era 1 upgrade drawer must NOT spoil future Era 4-5 items');
+
     const rateBefore = summary.machineRevenuePerSec;
     const modsBefore = summary.selectedMachineModsCount;
     await page.locator('[data-action="buy-mod"][data-mod="ledCanopy"]').click();
-    await page.waitForTimeout(200);
+    await page.waitForFunction(
+      () => !document.querySelector('[data-role="goal-btn"]')?.classList.contains('is-hidden'),
+      null,
+      { timeout: 8_000 },
+    );
     summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
-    assert(summary.selectedMachineModsCount === modsBefore + 1, 'ledCanopy mod should be installed');
-    assert(summary.machineRevenuePerSec > rateBefore, `Revenue/s should grow after mod (${rateBefore} -> ${summary.machineRevenuePerSec})`);
-    console.log(`✓ Physical 3D mod purchase verified (mods=${summary.selectedMachineModsCount}, rate=${summary.machineRevenuePerSec.toFixed(1)}/s)`);
+    assert(summary.selectedMachineModsCount === modsBefore + 1, 'ledCanopy mod should install');
+    assert(
+      summary.machineRevenuePerSec > rateBefore,
+      `Revenue/s should grow after mod (before=${rateBefore}, after=${summary.machineRevenuePerSec}, stock=${summary.selectedMachineStock})`,
+    );
+    console.log('✓ Curated spoiler-free Era 1 drawer & onboarding completion verified');
 
-    // Rename Machine #1 and verify persistence
+    // Verify rename works in 記録 tab
+    await page.locator('[data-tab="archive"]').click();
+    await page.waitForSelector('[data-role="rename-input"]', { state: 'visible', timeout: 5_000 });
     await page.locator('[data-role="rename-input"]').fill('初代レジェンド1号機');
     await page.locator('[data-action="save-rename"]').click();
-    await page.waitForTimeout(100);
-    summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
-    assert(summary.selectedMachineName === '初代レジェンド1号機', 'Machine #1 rename should stick');
+    await page.waitForFunction(
+      () => window.__THREE_GAME_TEST_HOOKS__?.getStateSummary()?.selectedMachineName === '初代レジェンド1号機',
+      null,
+      { timeout: 5_000 },
+    );
 
-    // Grant expansion funds -> unlock Site #2 -> open Network Map -> return to Machine #1!
-    await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.triggerAction('give-cash', 3000));
+    // Unlock Expansion + Fever + Multi-machine UI cleanly
+    await page.evaluate(() => {
+      window.__THREE_GAME_TEST_HOOKS__.triggerAction('give-cash', 5000);
+    });
+    await page.waitForFunction(
+      () => !document.querySelector('[data-tab="expansion"]')?.classList.contains('is-hidden'),
+      null,
+      { timeout: 5_000 },
+    );
     await page.locator('[data-tab="expansion"]').click();
-    await page.waitForTimeout(150);
+    await page.waitForSelector('[data-action="unlock-site"][data-site="station"]', { state: 'visible', timeout: 5_000 });
     await page.locator('[data-action="unlock-site"][data-site="station"]').click();
-    await page.waitForTimeout(200);
-    summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
-    assert(summary.machinesCount === 2 && summary.selectedSiteId === 'station', 'Site #2 station should unlock and focus');
+    await page.waitForFunction(
+      () => {
+        const s = window.__THREE_GAME_TEST_HOOKS__?.getStateSummary();
+        return Boolean(
+          s &&
+            s.machinesCount === 2 &&
+            s.selectedSiteId === 'station' &&
+            !document.querySelector('[data-role="map-toggle"]')?.classList.contains('is-hidden') &&
+            !document.querySelector('[data-role="switcher"]')?.classList.contains('is-hidden') &&
+            !document.querySelector('[data-role="fever-btn"]')?.classList.contains('is-hidden'),
+        );
+      },
+      null,
+      { timeout: 6_000 },
+    );
 
-    // Open 3D Network Map & return to Machine #1 via keyboard or switcher
     await page.locator('[data-role="map-toggle"]').click();
-    await page.waitForTimeout(200);
-    summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
-    assert(summary.viewMode === 'map', 'Map toggle should enter 3D Network Map view');
+    await page.waitForFunction(
+      () => window.__THREE_GAME_TEST_HOOKS__?.getStateSummary()?.viewMode === 'map',
+      null,
+      { timeout: 5_000 },
+    );
 
     await page.locator('[data-role="prev-machine"]').click();
-    await page.waitForTimeout(150);
-    summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
-    assert(summary.selectedSiteId === 'alley' && summary.selectedMachineName === '初代レジェンド1号機' && summary.selectedMachineModsCount >= 1,
-      'Returning to Machine #1 must preserve name, mods, and history');
-    console.log('✓ Multi-site expansion, 3D Network Map & Machine #1 persistent return verified');
+    await page.waitForFunction(
+      () => {
+        const s = window.__THREE_GAME_TEST_HOOKS__?.getStateSummary();
+        return Boolean(s && s.selectedSiteId === 'alley' && s.selectedMachineName === '初代レジェンド1号機' && s.selectedMachineModsCount >= 1);
+      },
+      null,
+      { timeout: 5_000 },
+    );
+    console.log('✓ Progressive Expansion, Network Map & Machine #1 return verified');
 
     // Active play: Fever + Golden Can
-    await page.locator('[data-role="map-toggle"]').click(); // back to machine
+    await page.locator('[data-role="map-toggle"]').click();
     await page.waitForTimeout(150);
     for (let i = 0; i < 6; i++) {
       await page.locator('[data-role="fever-btn"]').click();
     }
     await page.waitForTimeout(150);
     summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
-    assert(summary.feverRemainingSec > 0, 'Pumping fever should activate Fever mode');
+    assert(summary.feverRemainingSec > 0, 'Pumping unlocked fever button should activate Fever');
 
     await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.triggerAction('spawn-golden-can'));
     await page.waitForTimeout(150);
@@ -180,7 +251,7 @@ async function run() {
     await page.waitForTimeout(150);
     summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
     assert(summary.cash > cashBeforeGolden, 'Golden Can tap should award instant bonus cash');
-    console.log('✓ Active Fever & Golden Lucky Can interactions verified');
+    console.log('✓ Fever & Golden Lucky Can interactions verified');
 
     // Anti-softlock recovery test
     const softlockRes = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.triggerAction('force-softlock-state'));
@@ -200,7 +271,7 @@ async function run() {
     await page.locator('[data-role="off-close"]').click();
     console.log('✓ Save persistence & offline progress report verified');
 
-    // Audio toggles + Era 5 & Milestone modal video check
+    // Audio toggles + Milestone modal video check
     await page.locator('[data-role="bgm-btn"]').click();
     await page.locator('[data-role="se-btn"]').click();
     summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
@@ -253,9 +324,39 @@ async function run() {
           (el) => el.getBoundingClientRect().width > 0,
         );
         const minTouchH = buttons.length ? Math.min(...buttons.map((b) => b.getBoundingClientRect().height)) : 99;
-        return { overflowX, minTouchH, innerW: window.innerWidth, scrollW: document.documentElement.scrollWidth };
+        const cashRow = document.querySelector('.jh-led-cash-row');
+        const cashRowH = cashRow ? cashRow.getBoundingClientRect().height : 0;
+        const subRows = Array.from(document.querySelectorAll('.jh-dock-sub-row')).filter(
+          (el) => el.getBoundingClientRect().width > 0,
+        );
+        const clippedSubs = subRows
+          .filter((el) => el.scrollWidth > el.clientWidth + 2)
+          .map((el) => `${el.textContent} (${el.scrollWidth}>${el.clientWidth})`);
+        const mapBanner = document.querySelector('.jh-map-banner:not(.is-hidden)');
+        const goalVisible = Boolean(document.querySelector('[data-role="goal-btn"]:not(.is-hidden)'));
+        const guideVisible = Boolean(document.querySelector('[data-role="guide-btn"]:not(.is-hidden)'));
+        const eraPlate = document.querySelector('.jh-era-plate:not(.is-hidden)');
+        let mapOverlap = false;
+        if (mapBanner && eraPlate) {
+          const r1 = mapBanner.getBoundingClientRect();
+          const r2 = eraPlate.getBoundingClientRect();
+          mapOverlap = !(r1.right <= r2.left || r1.left >= r2.right || r1.bottom <= r2.top || r1.top >= r2.bottom);
+        }
+        return {
+          overflowX,
+          minTouchH,
+          cashRowH,
+          clippedSubs,
+          mapGoalOverlap: Boolean(mapBanner && (goalVisible || guideVisible)),
+          mapOverlap,
+          innerW: window.innerWidth,
+          scrollW: document.documentElement.scrollWidth,
+        };
       });
       assert(!layoutAudit.overflowX, `Mobile overflow on ${preset}: scrollW=${layoutAudit.scrollW} > innerW=${layoutAudit.innerW}`);
+      assert(layoutAudit.cashRowH <= 28, `Mobile cash readout wrapped onto 2 lines on ${preset}: height=${layoutAudit.cashRowH}`);
+      assert(layoutAudit.clippedSubs.length === 0, `Mobile dock sub-row clipped on ${preset}: ${layoutAudit.clippedSubs.join(', ')}`);
+      assert(!layoutAudit.mapGoalOverlap && !layoutAudit.mapOverlap, `Mobile map banner overlapped HUD on ${preset}: ${JSON.stringify(layoutAudit)}`);
       if (preset === 'machine-early') {
         assert(layoutAudit.minTouchH >= 44, `Mobile dock button height ${layoutAudit.minTouchH} < 44px`);
       }

@@ -1,23 +1,37 @@
-# Final Verification & Visual Scorecard Evidence (`pass-3`) — 自販機インフィニティ (JIHANKI INFINITY)
+# Final Verification & Visual Scorecard Evidence (`pass-5` UX Overhaul) — 自販機インフィニティ (JIHANKI INFINITY)
 
-## 1. Build, Unit Test & Automated Verification Summary
+## 1. Radical UX Overhaul & Mobile Layout Fixes (`pass-4` -> `pass-5`)
 
-- **Vitest Economy & Progression Suite (`pnpm test`)**: **7 / 7 PASSED**
-  - Verified initial sales/restock/collect/Fever/Golden Can loop, anti-softlock emergency free crate (`stock=0 & cash=0 -> +8`), Machine #1 (`1号機「あけぼの角」`) persistent rename/slot-swap/Era 5 `cosmic` + all-8-mod retrofit, Save/Load JSON roundtrip + partial-save recovery + offline calculation (`15s` min, `8h` cap), full simulated 5-Era walk (`Era 1: 1s -> Era 2: 41s -> Era 3: 166s -> Era 4: 369s -> Era 5: 523s -> ¥1兆達成: 553s`, 8 sites, `¥4.47兆/s`), all 8 deterministic presets (`era5-cosmic = ¥2.35兆/s`), and visual event throttling (`<= 4/s`).
-- **Production Build (`pnpm build`)**: `tsc --noEmit && vite build` — **PASSED** (`0` TS errors, relative `base: './'`, `dist/index.html` + `dist/assets/` cleanly bundled).
-- **Manifest Canvas Inspection (`pass-3`)**: `node scripts/inspect-threejs-canvas.mjs --manifest artifacts/evidence.json --url http://127.0.0.1:4173 --seed 42` — **14 / 14 PASSED** (`0` console errors, `0` page errors, `14/14` `withinBudget: true`).
-- **Evidence Integrity Check**: `python3 scripts/check_evidence.py . --manifest artifacts/evidence.json` — **22 / 22 PASSED** (all 14 screenshots + 8 AI media files verified on disk).
-- **Automated Playwright E2E Playtest (`GAME_URL=http://127.0.0.1:4199 pnpm run test:e2e`)**: **PASSED** (`0` console/page/HTTP errors):
-  1. All 8 generated AI assets (5 textures, 2 BGM MP3s, 1 milestone MP4) verified HTTP `200`.
-  2. Title screen authored SVG logo + `営業スタート` transition to active 3D view.
-  3. Real press-and-hold restock (door opens, stock `12 -> 18`) -> real customer sales -> real coin collection (`cash` rises, hopper empties).
-  4. Physical 3D mod install (`ledCanopy`, mod count & revenue/sec rise), custom machine rename, Site #2 unlock, 3D Network Map toggle, and return to Machine #1 (`1号機`) confirming preserved name, mods, and direct operability.
-  5. Active Fever activation + Golden Lucky Can tap windfall (`cash` jumps).
-  6. Anti-softlock emergency crate test (`cash=0, stock=0, uncollected=0 -> stock=8`).
-  7. Save/reload persistence + simulated 1h offline progress report modal (`つづきから営業`).
-  8. BGM/SE mute toggles, Milestone celebration modal `<video>` check, and Mobile `390x844` layout audit (`scrollWidth <= innerWidth`, bottom dock buttons `>= 44px` tall across 6 presets).
+- **Minute-1 Decluttered Onboarding (`getOnboardingStep`)**:
+  - Starts cleanly with **3 bottom dock buttons** (`補充する`, `売上を回収`, `強化する`), auto-closing service door after restocking (`doorAutoCloseTimer`), hidden `扉開`, progressive gating for `極冷ブースト` (`feverUnlocked`), `拠点` tab (`expansionUnlocked`), `全体マップ` & switcher (`multiUnlocked`), `ERA` progress bar, and drink-slot swapping.
+  - Sequential 3-step guide (`STEP 1/3` -> `STEP 2/3` -> `STEP 3/3`) replaces dense technical telemetry; upgrading drawer removes filter-chip clutter, organizes into 3 clean tabs (`強化`, `拠点`, `記録`), hides future Era spoilers cleanly, and translates all stats & upgrades into plain Japanese (`所持金`, `売上ペース`, `売れる速さ ×...`, `入る本数 +...本`, `仕入 ¥XX`/`無料`, `コイン箱`).
+- **`pass-5` Critic Defect Resolutions (5 / 5 Fixed)**:
+  1. **Mobile Network Map HUD Overlap**: Hid `guideBtn`/`goalBtn` whenever `viewMode === 'map'` and moved `.jh-map-banner` into the `.jh-hud-top` flow grid on `<= 680px` mobile.
+  2. **Mobile Dock Subtitle Clipping**: Implemented responsive `.jh-label-full` / `.jh-label-short` sub-row spans (`2500/7560`, `140/214 無料`, `空`, `0%`, `改造・拠点`) and tightened mobile dock sizing for zero horizontal truncation at `390px`.
+  3. **Mobile Top-Left Cash Wrapping & Era 5 Marquee Clearance**: Enforced single-line nowrap `.jh-led-cash-row` (`¥3500.0億`) and compacted top HUD row spacing so `JIHANKI ∞ QUANTUM` stays unobstructed.
+  4. **Multiplier Decimal Formatting (`formatMultiplier`)**: Exported dedicated multiplier formatter preserving 1–2 decimal places for `< 10000` multipliers (`手動補充 ×1.6`, site `売れやすさ ×2.4`, `初代1号機ボーナス`).
+  5. **NPC & Open-Door Clearance + Mobile Door Framing**: Enforced open-door swing clearance and 2-pass `0.72m` pairwise NPC separation (`LivingWorld.ts`, running even at `dt === 0`), and tuned portrait camera framing (`CameraRig.ts`) so open door + cabinet + front customer fit cleanly inside `390x844`.
 
-## 2. Generated AI Asset Inventory
+## 2. Build, Unit Test & Automated Verification Summary (`pass-5`)
+
+- **Vitest Economy & Progression Suite (`pnpm test`)**: **8 / 8 PASSED** (`269ms` test duration)
+  - Verified starter economy (`cash: 440, stock: 12, uncollectedCash: 150`), onboarding progression & progressive feature unlocks, sales/restock/collect/Fever/Golden Can loop, anti-softlock emergency free crate (`stock=0 & cash=0 -> +8`), Machine #1 (`1号機「あけぼの角」`) persistent rename/slot-swap/Era 5 `cosmic` + all-8-mod retrofit, Save/Load JSON roundtrip + partial-save recovery + offline calculation (`15s` min, `8h` cap), full 5-Era walk (`Era 1: 1s -> Era 2: 41s -> Era 3: 158s -> Era 4: 360s -> Era 5: 509s -> ¥1兆達成: 537s`, 8 sites, `¥638.11兆/s` final rate, `¥643.27兆` cumulative), and all 8 deterministic presets (`era5-cosmic = ¥2.35兆/s`).
+- **Production Build (`pnpm build`)**: `tsc --noEmit && vite build` — **PASSED** (`0` TS errors, `dist/index.html` + `dist/assets/index-CvA17g24.js` `828.69 kB` / gzip `219.43 kB`, `dist/assets/index-BqdZy1Ae.css` `29.45 kB`).
+- **Manifest Canvas Inspection (`pass-5`)**: `node scripts/inspect-threejs-canvas.mjs --manifest artifacts/evidence.json --url http://127.0.0.1:4177/` — **14 / 14 PASSED** (`0` console errors, `0` page errors, `budget=ok` across all 14 captures).
+- **Evidence Integrity Check**: `python3 scripts/check_evidence.py --manifest artifacts/evidence.json .` — **22 / 22 ok** (all 14 `pass-5` screenshots + 8 generated AI media assets).
+- **Automated Playwright E2E Playtest (`PLAYTEST_URL=http://127.0.0.1:4177/ pnpm run test:e2e`)**: **ALL E2E PLAYTEST CHECKS PASSED!** (`0` console/page/HTTP errors):
+  1. All 8 generated AI assets verified HTTP `200`.
+  2. Minute-1 uncluttered 3-button dock & `STEP 1/3` verified.
+  3. `STEP 1 -> 2 -> 3` onboarding & door auto-close verified.
+  4. Curated spoiler-free Era 1 drawer & onboarding completion verified.
+  5. Progressive Expansion, Network Map & Machine #1 return verified.
+  6. Fever & Golden Lucky Can interactions verified.
+  7. Anti-softlock emergency crate verified (`rescued stock=8`).
+  8. Save persistence & offline progress report verified.
+  9. BGM/SE toggles & Milestone celebration modal verified.
+  10. Mobile `390x844` layout & touch target checks passed across 6 states (single-line cash readout `<= 28px`, zero dock sub-row horizontal clipping, zero map banner overlap).
+
+## 3. Generated AI Asset Inventory
 
 | Role | Generator / Model | Output Path | Size & Format |
 | --- | --- | --- | --- |
@@ -32,41 +46,43 @@
 
 *(All SFX — door latch, ascending restock clack, iconic `ガコン!` vend drop, IC chime, cascading yen coins, upgrade chord, Era fanfare, Fever fizz, Golden Can chime — are synthesized polyphony-throttled via Web Audio API with zero external runtime dependency and an automatic procedural BGM fallback if MP3 decode is blocked.)*
 
-## 3. Measured Canvas & Renderer Diagnostics (`pass-3`, SwiftShader CPU WebGL noted)
+## 4. Measured Canvas & Renderer Diagnostics (`pass-5`, SwiftShader CPU WebGL noted)
 
-| Capture | Viewport | Entropy (bits) | Edge Density | Contrast | Dominant Share | Calls / Tri / Geo / Tex | Budget Status |
-| --- | --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `desktop/title` | `1280x720` | `5.78` | `0.319` | `173.0` | `0.100` | `74 / 20.9k / 88 / 17` | `budget=ok` |
-| `desktop/machine-early` | `1280x720` | `6.31` | `0.416` | `207.8` | `0.110` | `75 / 21.1k / 90 / 18` | `budget=ok` |
-| `desktop/door-open-restock` | `1280x720` | `6.43` | `0.393` | `210.5` | `0.082` | `72 / 21.3k / 90 / 18` | `budget=ok` |
-| `desktop/network-map` | `1280x720` | `4.11` | `0.234` | `196.0` | `0.349` | `68 / 9.5k / 88 / 17` | `budget=ok` |
-| `desktop/era5-cosmic` | `1280x720` | `6.91` | `0.419` | `220.2` | `0.069` | `74 / 25.4k / 127 / 21` | `budget=ok` |
-| `desktop/machine1-retrofitted` | `1280x720` | `6.64` | `0.458` | `212.8` | `0.112` | `100 / 26.2k / 152 / 22` | `budget=ok` |
-| `desktop/upgrade-drawer` | `1280x720` | `5.33` | `0.384` | `230.4` | `0.133` | `70 / 23.3k / 141 / 21` | `budget=ok` |
-| `desktop/milestone-clear` | `1280x720` | `5.26` | `0.334` | `226.8` | `0.178` | `72 / 24.8k / 135 / 21` | `budget=ok` |
-| `mobile/title` | `390x844` | `6.11` | `0.374` | `193.3` | `0.100` | `70 / 20.7k / 83 / 15` | `budget=ok` |
-| `mobile/machine-early` | `390x844` | `6.40` | `0.459` | `215.8` | `0.080` | `63 / 19.7k / 85 / 16` | `budget=ok` |
-| `mobile/door-open-restock` | `390x844` | `6.42` | `0.466` | `214.5` | `0.132` | `57 / 19.8k / 85 / 16` | `budget=ok` |
-| `mobile/network-map` | `390x844` | `5.35` | `0.404` | `215.7` | `0.193` | `68 / 9.5k / 88 / 15` | `budget=ok` |
-| `mobile/era5-cosmic` | `390x844` | `7.15` | `0.507` | `221.5` | `0.046` | `74 / 25.4k / 127 / 20` | `budget=ok` |
-| `mobile/upgrade-drawer` | `390x844` | `5.04` | `0.440` | `230.4` | `0.156` | `55 / 21.5k / 130 / 20` | `budget=ok` |
+| Capture | Viewport | Entropy (bits) | Edge Density | Contrast | Dominant Share | Render Budget Status |
+| --- | --- | :---: | :---: | :---: | :---: | :---: |
+| `desktop/title` | `1280x720` | `5.78` | `0.319` | `173.0` | `0.106` | `budget=ok` |
+| `desktop/machine-early` | `1280x720` | `6.05` | `0.377` | `178.0` | `0.119` | `budget=ok` |
+| `desktop/door-open-restock` | `1280x720` | `6.36` | `0.375` | `211.2` | `0.079` | `budget=ok` |
+| `desktop/network-map` | `1280x720` | `4.02` | `0.222` | `187.1` | `0.352` | `budget=ok` |
+| `desktop/era5-cosmic` | `1280x720` | `6.85` | `0.417` | `220.6` | `0.074` | `budget=ok` |
+| `desktop/machine1-retrofitted` | `1280x720` | `6.60` | `0.455` | `209.2` | `0.124` | `budget=ok` |
+| `desktop/upgrade-drawer` | `1280x720` | `5.42` | `0.400` | `229.3` | `0.110` | `budget=ok` |
+| `desktop/milestone-clear` | `1280x720` | `5.27` | `0.335` | `226.8` | `0.175` | `budget=ok` |
+| `mobile/title` | `390x844` | `6.13` | `0.370` | `193.9` | `0.104` | `budget=ok` |
+| `mobile/machine-early` | `390x844` | `6.16` | `0.392` | `190.4` | `0.107` | `budget=ok` |
+| `mobile/door-open-restock` | `390x844` | `6.37` | `0.429` | `211.3` | `0.069` | `budget=ok` |
+| `mobile/network-map` | `390x844` | `5.06` | `0.357` | `216.9` | `0.213` | `budget=ok` |
+| `mobile/era5-cosmic` | `390x844` | `7.41` | `0.553` | `224.7` | `0.039` | `budget=ok` |
+| `mobile/upgrade-drawer` | `390x844` | `5.15` | `0.427` | `229.4` | `0.166` | `budget=ok` |
 
-## 4. Independent Critic 10-Category Visual Scorecard (`pass-1` -> `pass-2` -> `pass-3`)
+*(Across all 14 `artifacts/pass-5/*.json` reports: Desktop `68–101` draw calls (`<= 300`), `9,494–26,266` triangles, `17–22` textures; Mobile `55–74` draw calls (`<= 150`), `9,494–25,384` triangles, `15–20` textures; `0` console/page errors.)*
 
-| Category | `pass-1` | `pass-2` | `pass-3` | Evidence (`pass-3`) |
-| --- | :---: | :---: | :---: | --- |
-| 1. Art direction | 1.0 | 2.0 | **2.0** | Unified Japanese street-to-cosmos identity (`JIHANKI ∞ QUANTUM`, rear cosmic halos, twilight Network Map, enamel/LED hardware UI). |
-| 2. Hero / player | 1.0 | 2.0 | **3.0** | Articulated 5-tier machine with corner trims, `12/12` showcase drinks, framed coin hopper + 3D coins, wide-open door with spiral coils, cooling fan, dual-row cans & engineered inner door liner (`artifacts/pass-3/desktop-door-open-restock.png`, `artifacts/pass-3/desktop-machine1-retrofitted.png`). |
-| 3. Obstacles / constraints | 1.0 | 2.0 | **2.0** | Empty spiral coil slots, coin hopper fill cues, and darkened locked vs glowing unlocked Network Map nodes telegraph progression bottlenecks cleanly. |
-| 4. Rewards / interactables | 1.0 | 2.0 | **2.0** | Non-overlapping `回収` coin badge, unclipped mobile `黄金缶` tap target, open-door rack access, and separated tappable 2D Network Map site pins (`artifacts/pass-3/mobile-network-map.png`). |
-| 5. World / environment | 1.0 | 2.0 | **2.0** | Human-scaled `12x8` sidewalk tiles, lit dark skyline removing horizon gaps, complete parked commuter bicycles at `station`, pole hazard stripes & mirror, `nexus` hex shrine dais, and radial map ocean. |
-| 6. Materials / textures | 1.0 | 2.0 | **2.0** | Seamless Gemini textures, single-era quadrant poster UV, framed cyan hopper glass, dark cryo cooling unit in Era 4–5, and 16-drink 4x4 atlas. |
-| 7. Lighting / render | 1.0 | 2.0 | **2.0** | Instant-snap `LightingRig` (`ACESFilmic`, `RoomEnvironment` IBL, directional shadows, sky shader horizon fix, cyan cabinet interior LEDs). |
-| 8. VFX / motion | 1.0 | 2.0 | **2.0** | Instanced pedestrians clear of Kei-Van (`stopX = 2.72`), Kenji refill runner, 3 sky drones in-frame, flying restock/vend drinks, and map route couriers. |
-| 9. UI / HUD | 2.0 | 3.0 | **3.0** | Zero truncated `目標:` text across all 14 captures, clean Title clearance, full 4-slot `upgrade-drawer` framing, separated mobile map pins, and accurate `milestone-clear` stats (`¥1.25兆 / 152.0万本 / 8 / 8`). |
-| 10. Performance evidence | 2.0 | 3.0 | **3.0** | `14/14` `withinBudget: true` (`55–74` mobile calls vs `150` limit, `68–100` desktop calls vs `300` limit, `0/0` errors). |
-| **Average** | **1.20** | **2.20** | **2.30** | **Premium Quality Confirmed (`>= 2.3` avg, every category `>= 2.0`, 6/6 Game-Likeness Gate PASS, 0 Automatic Failures).** |
+## 5. Independent Critic 10-Category Visual & UX Scorecard (`pass-5`)
 
-## 5. Unverified / Environment-Constrained Items (Honest Disclosure)
-- **Hardware GPU Frame Rate**: This headless Linux VM has no hardware GPU (`/dev/dri` absent); all WebGL tests ran via SwiftShader CPU rendering (`gpu=SOFTWARE(fps-invalid)`). Draw calls (`<= 74` mobile, `<= 100` desktop), triangle counts (`<= 26.2k`), texture counts (`<= 22`), and layout checks are verified, while real mobile/desktop GPU frame-time measurements remain unverified here.
+| Category | `pass-5` Score (0–3) | Assessment |
+| --- | :---: | --- |
+| 1. Art Direction | **2.5** | Cohesive miniature Japanese diorama + tactile enamel/LED hardware UI (`#f6f1e7` / `#0c131f`). |
+| 2. Hero Readability | **2.4** | Crisp machine silhouettes, readable signage (`JIHANKI ∞ QUANTUM`, `つめた〜い`/`あたたか〜い`), open-door coils, and Era 1–5 progression. |
+| 3. Backdrop & Environment | **2.2** | Distinct Alley (`喫茶・たばこ`), Station (`北口改札`), Network Map, and Cosmic backdrops. |
+| 4. Materials & Surface Detail | **2.2** | Procedural drink labels, patterned pavement, transparent coin hopper, and starry void. |
+| 5. Lighting & Contrast | **2.5** | Strong hero-background separation, glowing shelves, and high-contrast LED HUD wells across day/dusk/cosmic scenes. |
+| 6. Silhouette & Prop Craft | **2.3** | Clean props (mirror, lantern, trash bin, bicycles, delivery crate, golden can, cosmic rings); all NPC/door clipping resolved. |
+| 7. Camera & Composition | **2.4** | Balanced desktop & mobile framing across title, early, open-door, map, and Era 5 views. |
+| 8. UI Cohesion & Tactility | **2.5** | Tactile 3D-styled pushbuttons with embedded gauges, clean 3-tab drawer, plain Japanese copy, `手動補充 ×1.6` fixed, zero clipping/overlap. |
+| 9. Game Feel / Visual Feedback | **2.5** | Visible hopper coins, progress gauges, `買える！` affordability banner, floating world prompts, and milestone reward modal. |
+| 10. Mobile & Performance Discipline | **2.5** | `55–101` draw calls, `<= 26.3k` tris, `0` errors across all 14 JSON captures, and clean `390x844` responsive fit. |
+| **Overall Average** | **2.40 / 3.0** | **PASS** (Min score `2.2 >= 2.0`, avg `2.40 >= 2.30`, `0` P0/P1 automatic failures). |
+
+## 6. Unverified / Environment-Constrained Items (Honest Disclosure)
+- **Hardware GPU Frame Rate**: This headless Linux VM has no hardware GPU (`/dev/dri` absent); all WebGL tests ran via SwiftShader CPU rendering (`gpu=SOFTWARE(fps-invalid)`). Draw calls (`<= 74` mobile, `<= 101` desktop), triangle counts (`<= 26.3k`), texture counts (`<= 22`), and layout checks are verified, while real mobile/desktop GPU frame-time measurements remain unverified here.
 - **Perceptual Audio & Touch Ergonomics**: Web Audio API graph initialization, MP3 HTTP `200` delivery, `<video>` media source validity, BGM/SE mute toggle state changes, and `>= 44px` touch target dimensions are verified in headless Chromium, while subjective speaker listening quality and physical touchscreen drag feel on iOS/Android hardware require manual testing on device.

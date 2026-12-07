@@ -4,7 +4,6 @@ import {
   DRINK_MAP,
   DRINKS,
   ERAS,
-  GLOBAL_UPGRADE_MAP,
   GLOBAL_UPGRADES,
   GRAND_GOAL_BOTTLES,
   GRAND_GOAL_REVENUE,
@@ -14,11 +13,18 @@ import {
   SITES,
 } from '../data/catalog';
 import {
+  computeMachineMetrics,
   getChassisUpgradeCost,
   getGlobalUpgradeCost,
+  getManualRestockBatch,
   getModCost,
+  getOnboardingStep,
   isChassisUnlockedInTech,
+  isDrinkSwapUnlocked,
+  isExpansionFeatureUnlocked,
+  isFeverFeatureUnlocked,
   isModUnlocked,
+  isMultiMachineUiUnlocked,
 } from '../core/EconomyEngine';
 import type {
   ChassisTier,
@@ -38,7 +44,7 @@ import type {
   VendingMachineState,
   ViewMode,
 } from '../types/game';
-import { formatCount, formatDuration, formatNumber, formatRateYen, formatYen } from '../utils/format';
+import { formatCount, formatDuration, formatMultiplier, formatNumber, formatRateYen, formatYen } from '../utils/format';
 import { ICON, IconName, MILESTONE_FALLBACK_SVG, renderDrinkSvg, TITLE_LOGO_SVG } from './Icons';
 
 export interface GameUICallbacks {
@@ -84,22 +90,6 @@ export interface WorldAnchors2D {
     affordable: boolean;
   }>;
 }
-
-type UpgradeFilter = 'all' | 'logistics' | 'automation' | 'tech' | 'scale';
-
-const CHASSIS_TECH_REQUIREMENT: Partial<Record<ChassisTier, GlobalUpgradeId>> = {
-  smart: 'smartChassisAccess',
-  twin: 'multiChuteTech',
-  cyber: 'cyberRetrofit',
-  cosmic: 'cosmicChassisUnlock',
-};
-
-const CATEGORY_LABELS: Record<GlobalUpgradeDef['category'], string> = {
-  logistics: '物流',
-  automation: '自動化',
-  tech: '技術',
-  scale: '規模',
-};
 
 function escapeHtml(text: string): string {
   return text
@@ -212,11 +202,16 @@ export class GameUI {
   private readonly cashValueEl: HTMLSpanElement;
   private readonly rateValueEl: HTMLSpanElement;
   private readonly feverPillEl: HTMLSpanElement;
+  private readonly eraPlateEl: HTMLDivElement;
   private readonly eraTagEl: HTMLSpanElement;
   private readonly eraNameEl: HTMLSpanElement;
   private readonly eraFillEl: HTMLDivElement;
+  private readonly guideBtn: HTMLButtonElement;
+  private readonly guideStepEl: HTMLSpanElement;
+  private readonly guideTextEl: HTMLSpanElement;
   private readonly goalBtn: HTMLButtonElement;
   private readonly goalIconWrap: HTMLSpanElement;
+  private readonly goalPrefixEl: HTMLSpanElement;
   private readonly goalTextEl: HTMLSpanElement;
   private readonly goalCostEl: HTMLSpanElement;
   private readonly mapToggleBtn: HTMLButtonElement;
@@ -224,6 +219,9 @@ export class GameUI {
   private readonly seBtn: HTMLButtonElement;
   private readonly settingsBtn: HTMLButtonElement;
   private readonly mapBannerEl: HTMLDivElement;
+  private readonly unlockToastEl: HTMLDivElement;
+  private unlockToastTimeoutId: number | null = null;
+  private boughtDetailsOpen = false;
 
   // World prompts & Map pins
   private readonly mapPinsLayer: HTMLDivElement;
@@ -239,6 +237,7 @@ export class GameUI {
 
   // Bottom dock
   private readonly dockWrap: HTMLDivElement;
+  private readonly switcherEl: HTMLDivElement;
   private readonly prevMachineBtn: HTMLButtonElement;
   private readonly nextMachineBtn: HTMLButtonElement;
   private readonly switchPlateBtn: HTMLButtonElement;
@@ -246,11 +245,10 @@ export class GameUI {
   private readonly switchNameEl: HTMLSpanElement;
   private readonly switchMasterBadge: HTMLSpanElement;
   private readonly switchStatsEl: HTMLSpanElement;
+  private readonly soloBonusEl: HTMLDivElement;
   private readonly restockBtn: HTMLButtonElement;
   private readonly restockSubEl: HTMLSpanElement;
   private readonly restockFillEl: HTMLDivElement;
-  private readonly doorBtn: HTMLButtonElement;
-  private readonly doorBtnLabel: HTMLSpanElement;
   private readonly collectBtn: HTMLButtonElement;
   private readonly collectSubEl: HTMLSpanElement;
   private readonly collectFillEl: HTMLDivElement;
@@ -260,6 +258,7 @@ export class GameUI {
   private readonly feverSubEl: HTMLSpanElement;
   private readonly feverFillEl: HTMLDivElement;
   private readonly drawerToggleBtn: HTMLButtonElement;
+  private readonly drawerSubEl: HTMLSpanElement;
   private readonly drawerPipEl: HTMLSpanElement;
 
   // Drawer
@@ -268,7 +267,7 @@ export class GameUI {
   private readonly drawerCashEl: HTMLSpanElement;
   private readonly drawerRateEl: HTMLSpanElement;
   private readonly drawerCloseBtn: HTMLButtonElement;
-  private readonly tabButtons: Record<DrawerTabId, HTMLButtonElement>;
+  private readonly tabButtons: Partial<Record<DrawerTabId, HTMLButtonElement>>;
   private readonly drawerBody: HTMLDivElement;
 
   // Toast & callouts
@@ -315,7 +314,6 @@ export class GameUI {
   private drawerOpen = false;
   private activeTab: DrawerTabId = 'machine';
   private lastRenderedTab: DrawerTabId | null = null;
-  private upgradeFilter: UpgradeFilter = 'all';
   private activeSlotPicker: 0 | 1 | 2 | 3 | null = null;
   private settingsOpen = false;
   private offlineOpen = false;
@@ -424,33 +422,40 @@ export class GameUI {
         <div class="jh-cash-housing">
           <div class="jh-led-well">
             <div class="jh-led-cash-row">
+              <span class="jh-led-label">所持金</span>
               ${ICON.yen}
               <span class="jh-num" data-role="cash-val">¥0</span>
             </div>
             <div class="jh-led-rate-row">
+              <span class="jh-led-label">売上ペース</span>
               ${ICON.rate}
               <span class="jh-num" data-role="rate-val">¥0.0/秒</span>
-              <span class="jh-fever-pill is-hidden jh-num" data-role="fever-pill">x3.0</span>
+              <span class="jh-fever-pill is-hidden jh-num" data-role="fever-pill">極冷 ×3.0</span>
             </div>
           </div>
         </div>
-        <div class="jh-era-plate">
+        <div class="jh-era-plate is-hidden" data-role="era-plate">
           <div class="jh-era-head">
-            <span class="jh-era-tag" data-role="era-tag">ERA 1</span>
+            <span class="jh-era-tag" data-role="era-tag">第1章</span>
             <span data-role="era-name">街角の1台</span>
           </div>
           <div class="jh-era-meter">
             <div class="jh-era-meter-fill" data-role="era-fill"></div>
           </div>
         </div>
-        <button type="button" class="jh-goal-chip" data-role="goal-btn">
+        <button type="button" class="jh-guide-pill is-hidden" data-role="guide-btn">
+          <span class="jh-guide-step jh-num" data-role="guide-step">STEP 1/3</span>
+          <span class="jh-guide-text" data-role="guide-text">まずはお金を回収しよう！</span>
+        </button>
+        <button type="button" class="jh-goal-chip is-hidden" data-role="goal-btn">
           <span data-role="goal-icon">${ICON.wrench}</span>
-          <span class="jh-goal-text" data-role="goal-text">目標</span>
+          <span class="jh-goal-prefix" data-role="goal-prefix">おすすめ</span>
+          <span class="jh-goal-text" data-role="goal-text">次の強化</span>
           <span class="jh-goal-cost jh-num" data-role="goal-cost"></span>
         </button>
       </div>
       <div class="jh-hud-right">
-        <button type="button" class="jh-btn jh-btn--steel jh-map-btn" data-role="map-toggle">
+        <button type="button" class="jh-btn jh-btn--steel jh-map-btn is-hidden" data-role="map-toggle">
           ${ICON.map}
           <span class="jh-label-full" data-role="map-label-full">全体マップ</span>
           <span class="jh-label-short" data-role="map-label-short">マップ</span>
@@ -462,14 +467,24 @@ export class GameUI {
     `;
     this.root.appendChild(this.hudTop);
 
+    this.unlockToastEl = document.createElement('div');
+    this.unlockToastEl.className = 'jh-unlock-toast is-hidden';
+    this.unlockToastEl.setAttribute('role', 'status');
+    this.root.appendChild(this.unlockToastEl);
+
     this.cashValueEl = this.hudTop.querySelector('[data-role="cash-val"]') as HTMLSpanElement;
     this.rateValueEl = this.hudTop.querySelector('[data-role="rate-val"]') as HTMLSpanElement;
     this.feverPillEl = this.hudTop.querySelector('[data-role="fever-pill"]') as HTMLSpanElement;
+    this.eraPlateEl = this.hudTop.querySelector('[data-role="era-plate"]') as HTMLDivElement;
     this.eraTagEl = this.hudTop.querySelector('[data-role="era-tag"]') as HTMLSpanElement;
     this.eraNameEl = this.hudTop.querySelector('[data-role="era-name"]') as HTMLSpanElement;
     this.eraFillEl = this.hudTop.querySelector('[data-role="era-fill"]') as HTMLDivElement;
+    this.guideBtn = this.hudTop.querySelector('[data-role="guide-btn"]') as HTMLButtonElement;
+    this.guideStepEl = this.hudTop.querySelector('[data-role="guide-step"]') as HTMLSpanElement;
+    this.guideTextEl = this.hudTop.querySelector('[data-role="guide-text"]') as HTMLSpanElement;
     this.goalBtn = this.hudTop.querySelector('[data-role="goal-btn"]') as HTMLButtonElement;
     this.goalIconWrap = this.hudTop.querySelector('[data-role="goal-icon"]') as HTMLSpanElement;
+    this.goalPrefixEl = this.hudTop.querySelector('[data-role="goal-prefix"]') as HTMLSpanElement;
     this.goalTextEl = this.hudTop.querySelector('[data-role="goal-text"]') as HTMLSpanElement;
     this.goalCostEl = this.hudTop.querySelector('[data-role="goal-cost"]') as HTMLSpanElement;
     this.mapToggleBtn = this.hudTop.querySelector('[data-role="map-toggle"]') as HTMLButtonElement;
@@ -480,7 +495,7 @@ export class GameUI {
     this.mapBannerEl = document.createElement('div');
     this.mapBannerEl.className = 'jh-map-banner is-hidden';
     this.mapBannerEl.innerHTML = `${ICON.map}<span>全体販売網 — 拠点ピンをタップして自販機へ移動</span>`;
-    this.root.appendChild(this.mapBannerEl);
+    this.hudTop.appendChild(this.mapBannerEl);
 
     // ------------------------------------------------------------------
     // 3. Diegetic 3D World Prompts
@@ -517,53 +532,51 @@ export class GameUI {
     this.dockWrap = document.createElement('div');
     this.dockWrap.className = 'jh-dock-wrap is-hidden';
     this.dockWrap.innerHTML = `
-      <div class="jh-switcher">
+      <div class="jh-switcher is-hidden" data-role="switcher">
         <button type="button" class="jh-btn jh-btn--steel jh-switch-arrow" data-role="prev-machine" aria-label="前の自販機">${ICON.chevronLeft}</button>
-        <button type="button" class="jh-switch-plate" data-role="switch-plate" title="この自販機の詳細・改造を開く">
+        <button type="button" class="jh-switch-plate" data-role="switch-plate" title="この自販機の記録を開く">
           <span class="jh-switch-left">
             <span class="jh-site-dot" data-role="switch-dot"></span>
             <span class="jh-switch-name" data-role="switch-name">1号機「あけぼの角」</span>
           </span>
           <span class="jh-switch-right">
-            <span class="jh-master-badge is-hidden jh-num" data-role="switch-master">${ICON.wrench}<span>x2</span></span>
-            <span class="jh-num" data-role="switch-stats">在庫 24/24 • ¥0/秒</span>
+            <span class="jh-master-badge is-hidden jh-num" data-role="switch-master">${ICON.sparkle}<span>手動補充中</span></span>
+            <span class="jh-num" data-role="switch-stats">在庫 24/24本 • ¥0/秒</span>
           </span>
         </button>
         <button type="button" class="jh-btn jh-btn--steel jh-switch-arrow" data-role="next-machine" aria-label="次の自販機">${ICON.chevronRight}</button>
       </div>
+      <div class="jh-solo-bonus is-hidden jh-num" data-role="solo-bonus"></div>
       <div class="jh-dock-console">
         <button type="button" class="jh-btn jh-btn--crimson jh-dock-btn jh-dock-btn--restock" data-role="restock-btn">
-          <span class="jh-dock-main-row">${ICON.crate}<span>補充</span></span>
-          <span class="jh-dock-sub-row jh-num" data-role="restock-sub">24/24</span>
+          <span class="jh-dock-main-row">${ICON.crate}<span>補充する</span></span>
+          <span class="jh-dock-sub-row jh-num" data-role="restock-sub">在庫 10/24</span>
           <div class="jh-dock-gauge"><div class="jh-dock-gauge-fill" data-role="restock-fill"></div></div>
         </button>
-        <button type="button" class="jh-btn jh-dock-btn jh-dock-btn--door" data-role="door-btn" aria-label="自販機の扉を開閉">
-          <span class="jh-dock-main-row">${ICON.door}</span>
-          <span class="jh-dock-sub-row" data-role="door-label">扉開</span>
-        </button>
         <button type="button" class="jh-btn jh-btn--gold jh-dock-btn jh-dock-btn--collect" data-role="collect-btn">
-          <span class="jh-dock-main-row">${ICON.coin}<span>回収</span></span>
+          <span class="jh-dock-main-row">${ICON.coin}<span>売上を回収</span></span>
           <span class="jh-dock-sub-row jh-num" data-role="collect-sub">¥0</span>
           <div class="jh-dock-gauge"><div class="jh-dock-gauge-fill" data-role="collect-fill"></div></div>
         </button>
-        <button type="button" class="jh-btn jh-btn--cyan jh-dock-btn jh-dock-btn--fever" data-role="fever-btn">
+        <button type="button" class="jh-btn jh-btn--cyan jh-dock-btn jh-dock-btn--fever is-hidden" data-role="fever-btn">
           <span class="jh-dock-main-row">
             ${ICON.snowflake}
             <span class="jh-label-full" data-role="fever-full">極冷ブースト</span>
             <span class="jh-label-short" data-role="fever-short">極冷</span>
           </span>
-          <span class="jh-dock-sub-row jh-num" data-role="fever-sub">0%</span>
+          <span class="jh-dock-sub-row jh-num" data-role="fever-sub">ゲージ 0%</span>
           <div class="jh-dock-gauge"><div class="jh-dock-gauge-fill" data-role="fever-fill"></div></div>
         </button>
         <button type="button" class="jh-btn jh-dock-btn" data-role="drawer-btn">
           <span class="jh-pip is-hidden" data-role="drawer-pip"></span>
-          <span class="jh-dock-main-row">${ICON.wrench}<span class="jh-label-full">強化・事業</span><span class="jh-label-short">強化</span></span>
-          <span class="jh-dock-sub-row">改造 / 拡張</span>
+          <span class="jh-dock-main-row">${ICON.wrench}<span>強化する</span></span>
+          <span class="jh-dock-sub-row" data-role="drawer-sub">自販機・自動化</span>
         </button>
       </div>
     `;
     this.root.appendChild(this.dockWrap);
 
+    this.switcherEl = this.dockWrap.querySelector('[data-role="switcher"]') as HTMLDivElement;
     this.prevMachineBtn = this.dockWrap.querySelector('[data-role="prev-machine"]') as HTMLButtonElement;
     this.nextMachineBtn = this.dockWrap.querySelector('[data-role="next-machine"]') as HTMLButtonElement;
     this.switchPlateBtn = this.dockWrap.querySelector('[data-role="switch-plate"]') as HTMLButtonElement;
@@ -571,11 +584,10 @@ export class GameUI {
     this.switchNameEl = this.dockWrap.querySelector('[data-role="switch-name"]') as HTMLSpanElement;
     this.switchMasterBadge = this.dockWrap.querySelector('[data-role="switch-master"]') as HTMLSpanElement;
     this.switchStatsEl = this.dockWrap.querySelector('[data-role="switch-stats"]') as HTMLSpanElement;
+    this.soloBonusEl = this.dockWrap.querySelector('[data-role="solo-bonus"]') as HTMLDivElement;
     this.restockBtn = this.dockWrap.querySelector('[data-role="restock-btn"]') as HTMLButtonElement;
     this.restockSubEl = this.dockWrap.querySelector('[data-role="restock-sub"]') as HTMLSpanElement;
     this.restockFillEl = this.dockWrap.querySelector('[data-role="restock-fill"]') as HTMLDivElement;
-    this.doorBtn = this.dockWrap.querySelector('[data-role="door-btn"]') as HTMLButtonElement;
-    this.doorBtnLabel = this.dockWrap.querySelector('[data-role="door-label"]') as HTMLSpanElement;
     this.collectBtn = this.dockWrap.querySelector('[data-role="collect-btn"]') as HTMLButtonElement;
     this.collectSubEl = this.dockWrap.querySelector('[data-role="collect-sub"]') as HTMLSpanElement;
     this.collectFillEl = this.dockWrap.querySelector('[data-role="collect-fill"]') as HTMLDivElement;
@@ -585,6 +597,7 @@ export class GameUI {
     this.feverSubEl = this.dockWrap.querySelector('[data-role="fever-sub"]') as HTMLSpanElement;
     this.feverFillEl = this.dockWrap.querySelector('[data-role="fever-fill"]') as HTMLDivElement;
     this.drawerToggleBtn = this.dockWrap.querySelector('[data-role="drawer-btn"]') as HTMLButtonElement;
+    this.drawerSubEl = this.dockWrap.querySelector('[data-role="drawer-sub"]') as HTMLSpanElement;
     this.drawerPipEl = this.dockWrap.querySelector('[data-role="drawer-pip"]') as HTMLSpanElement;
 
     // ------------------------------------------------------------------
@@ -596,21 +609,20 @@ export class GameUI {
 
     this.drawerEl = document.createElement('section');
     this.drawerEl.className = 'jh-drawer';
-    this.drawerEl.setAttribute('aria-label', '事業・設備管理パネル');
+    this.drawerEl.setAttribute('aria-label', '強化・管理メニュー');
     this.drawerEl.innerHTML = `
       <div class="jh-drawer-header">
         <div class="jh-drawer-title-group">
-          <strong><span class="jh-label-full">事業・設備コンソール</span><span class="jh-label-short">事業コンソール</span></strong>
+          <strong>メニュー</strong>
           <span class="jh-drawer-cash jh-num" data-role="drawer-cash">¥0</span>
           <span class="jh-drawer-rate jh-num" data-role="drawer-rate">¥0/秒</span>
         </div>
         <button type="button" class="jh-btn jh-btn--steel jh-icon-btn" data-role="drawer-close" aria-label="閉じる">${ICON.close}</button>
       </div>
       <div class="jh-drawer-tabs" role="tablist">
-        <button type="button" role="tab" class="jh-btn jh-tab-btn is-active" data-tab="machine">${ICON.can}<span>この自販機</span></button>
-        <button type="button" role="tab" class="jh-btn jh-tab-btn" data-tab="automation">${ICON.truck}<span>自動化・技術</span></button>
-        <button type="button" role="tab" class="jh-btn jh-tab-btn" data-tab="expansion">${ICON.map}<span>拠点拡大</span></button>
-        <button type="button" role="tab" class="jh-btn jh-tab-btn" data-tab="archive">${ICON.trophy}<span>履歴・図鑑</span></button>
+        <button type="button" role="tab" class="jh-btn jh-tab-btn is-active" data-tab="machine">${ICON.wrench}<span>強化</span></button>
+        <button type="button" role="tab" class="jh-btn jh-tab-btn is-hidden" data-tab="expansion">${ICON.map}<span>拠点</span></button>
+        <button type="button" role="tab" class="jh-btn jh-tab-btn" data-tab="archive">${ICON.trophy}<span>記録</span></button>
       </div>
       <div class="jh-drawer-body" data-role="drawer-body"></div>
     `;
@@ -622,7 +634,6 @@ export class GameUI {
     this.drawerBody = this.drawerEl.querySelector('[data-role="drawer-body"]') as HTMLDivElement;
     this.tabButtons = {
       machine: this.drawerEl.querySelector('[data-tab="machine"]') as HTMLButtonElement,
-      automation: this.drawerEl.querySelector('[data-tab="automation"]') as HTMLButtonElement,
       expansion: this.drawerEl.querySelector('[data-tab="expansion"]') as HTMLButtonElement,
       archive: this.drawerEl.querySelector('[data-tab="archive"]') as HTMLButtonElement,
     };
@@ -796,8 +807,7 @@ export class GameUI {
       this.callbacks.onUiHoverOrClick();
       const target = this.lastGlobalMetrics?.nextGoalTargetType ?? 'upgrade';
       if (target === 'site') this.openDrawer('expansion');
-      else if (target === 'mod') this.openDrawer('machine');
-      else if (target === 'upgrade') this.openDrawer('automation');
+      else if (target === 'mod' || target === 'upgrade') this.openDrawer('machine');
       else this.openDrawer('archive');
     });
     this.mapToggleBtn.addEventListener('click', () => {
@@ -886,10 +896,22 @@ export class GameUI {
       }
     });
 
-    // Other Bottom Dock Pushbuttons
-    this.doorBtn.addEventListener('click', () => {
+    // Guide pill & Bottom Dock Pushbuttons
+    this.guideBtn.addEventListener('click', () => {
       this.callbacks.onUiHoverOrClick();
-      this.callbacks.onToggleDoor();
+      if (!this.lastState) return;
+      const step = getOnboardingStep(this.lastState);
+      if (step === 1) {
+        this.callbacks.onCollectCoins();
+      } else if (step === 2) {
+        const machine = this.getSelectedMachine(this.lastState);
+        if (!machine.doorOpen) {
+          this.callbacks.onRestockStart();
+          window.setTimeout(() => this.callbacks.onRestockEnd(), 220);
+        }
+      } else if (step === 3) {
+        this.openDrawer('machine');
+      }
     });
     this.collectBtn.addEventListener('click', () => {
       this.callbacks.onUiHoverOrClick();
@@ -914,8 +936,10 @@ export class GameUI {
       this.callbacks.onUiHoverOrClick();
       this.closeDrawer();
     });
-    (['machine', 'automation', 'expansion', 'archive'] as DrawerTabId[]).forEach((tabId) => {
-      this.tabButtons[tabId].addEventListener('click', () => {
+    (['machine', 'expansion', 'archive'] as DrawerTabId[]).forEach((tabId) => {
+      const btn = this.tabButtons[tabId];
+      if (!btn) return;
+      btn.addEventListener('click', () => {
         this.callbacks.onUiHoverOrClick();
         this.openDrawer(tabId);
       });
@@ -967,19 +991,12 @@ export class GameUI {
           break;
         }
         case 'jump-tech-tab': {
-          this.openDrawer('automation');
+          this.openDrawer('machine');
           break;
         }
         case 'buy-mod': {
           const modId = target.dataset.mod as MachineModId;
           if (modId) this.callbacks.onBuyMachineMod(selectedMachine.id, modId);
-          break;
-        }
-        case 'filter-upgrades': {
-          const cat = (target.dataset.filter ?? 'all') as UpgradeFilter;
-          this.upgradeFilter = cat;
-          this.lastDrawerSignature = '';
-          this.refreshDrawerBodyIfOpen();
           break;
         }
         case 'buy-upgrade': {
@@ -1242,6 +1259,10 @@ export class GameUI {
 
     const machine = this.getSelectedMachine(state);
     const site = SITE_MAP[machine.siteId];
+    const step = getOnboardingStep(state);
+    const feverUnlocked = isFeverFeatureUnlocked(state);
+    const expansionUnlocked = isExpansionFeatureUnlocked(state);
+    const multiUnlocked = isMultiMachineUiUnlocked(state);
 
     // Top HUD Left
     this.setText('cashVal', this.cashValueEl, formatYen(state.cash));
@@ -1253,30 +1274,53 @@ export class GameUI {
       this.setHtml(
         'feverPill',
         this.feverPillEl,
-        `<span class="jh-label-full">極冷 </span>x${globalMetrics.feverMultiplier.toFixed(1)}`,
+        `<span class="jh-label-full">極冷 </span>×${globalMetrics.feverMultiplier.toFixed(1)}`,
       );
     }
 
-    this.setText('eraTag', this.eraTagEl, `ERA ${state.era}`);
-    this.setText('eraName', this.eraNameEl, eraDef.name);
+    const showEraPlate = state.era >= 2 || (step === 0 && state.stats.totalSold >= 10);
+    this.eraPlateEl.classList.toggle('is-hidden', !showEraPlate);
+    this.setText('eraTag', this.eraTagEl, `第${state.era}章`);
+    this.setText('eraName', this.eraNameEl, eraDef.name.replace(/^第\d+章\s*/, ''));
     const eraPct = `${Math.max(0, Math.min(100, globalMetrics.eraProgressRatio * 100)).toFixed(1)}%`;
     this.setAttr('eraFill', this.eraFillEl, 'width', eraPct);
 
-    if (this.lastGoalType !== globalMetrics.nextGoalTargetType) {
-      this.lastGoalType = globalMetrics.nextGoalTargetType;
-      this.goalIconWrap.innerHTML = getGoalIcon(globalMetrics.nextGoalTargetType);
+    // Top HUD Right / Mode Check
+    const isMap = viewMode === 'map';
+    if (isMap) {
+      this.guideBtn.classList.add('is-hidden');
+      this.goalBtn.classList.add('is-hidden');
+    } else if (step > 0) {
+      this.guideBtn.classList.remove('is-hidden');
+      this.goalBtn.classList.add('is-hidden');
+      this.setText('guideStep', this.guideStepEl, `STEP ${step}/3`);
+      const guideMsg =
+        step === 1
+          ? 'まずは「売上を回収」を押してお金を集めよう！'
+          : step === 2
+            ? 'つぎは「補充する」でドリンクを入れてみよう！'
+            : '「強化する」を開いて最初のパワーアップを買おう！';
+      this.setText('guideText', this.guideTextEl, guideMsg);
+    } else {
+      this.guideBtn.classList.add('is-hidden');
+      this.goalBtn.classList.remove('is-hidden');
+      if (this.lastGoalType !== globalMetrics.nextGoalTargetType) {
+        this.lastGoalType = globalMetrics.nextGoalTargetType;
+        this.goalIconWrap.innerHTML = getGoalIcon(globalMetrics.nextGoalTargetType);
+      }
+      this.setText('goalPrefix', this.goalPrefixEl, globalMetrics.nextGoalAffordable ? '買える！' : 'おすすめ');
+      this.setText('goalText', this.goalTextEl, globalMetrics.nextGoalLabel);
+      const hasGoalCost = globalMetrics.nextGoalCost > 0;
+      this.goalCostEl.classList.toggle('is-hidden', !hasGoalCost);
+      if (hasGoalCost) {
+        this.setText('goalCost', this.goalCostEl, formatYen(globalMetrics.nextGoalCost));
+      }
+      this.goalBtn.classList.toggle('is-affordable', globalMetrics.nextGoalAffordable);
     }
-    this.setText('goalText', this.goalTextEl, `目標: ${globalMetrics.nextGoalLabel}`);
-    const hasGoalCost = globalMetrics.nextGoalCost > 0;
-    this.goalCostEl.classList.toggle('is-hidden', !hasGoalCost);
-    if (hasGoalCost) {
-      this.setText('goalCost', this.goalCostEl, formatYen(globalMetrics.nextGoalCost));
-    }
-    this.goalBtn.classList.toggle('is-affordable', globalMetrics.nextGoalAffordable);
 
     // Top HUD Right
-    const isMap = viewMode === 'map';
     this.mapBannerEl.classList.toggle('is-hidden', !isMap);
+    this.mapToggleBtn.classList.toggle('is-hidden', !multiUnlocked && !isMap);
     this.setHtml(
       'mapToggle',
       this.mapToggleBtn,
@@ -1305,64 +1349,125 @@ export class GameUI {
       this.renderMapPins(anchors.mapPins);
     }
 
-    // Bottom Machine Switcher
-    const canCycle = state.machines.length > 1;
-    this.prevMachineBtn.disabled = !canCycle;
-    this.nextMachineBtn.disabled = !canCycle;
-    this.setAttr('switchDot', this.switchSiteDot, 'bg', site.signatureColor);
-    this.setText('switchName', this.switchNameEl, machine.customName);
-
+    // Bottom Machine Switcher (hidden until >= 2 machines) vs Solo Bonus Pill
+    this.switcherEl.classList.toggle('is-hidden', !multiUnlocked);
     const masterActive = machine.masterTuneRemaining > 0;
-    this.switchMasterBadge.classList.toggle('is-hidden', !masterActive);
-    if (masterActive) {
-      this.setHtml(
-        'switchMaster',
-        this.switchMasterBadge,
-        `${ICON.wrench}<span>調整x2 ${Math.ceil(machine.masterTuneRemaining)}s</span>`,
-      );
-    }
-    this.setText(
-      'switchStats',
-      this.switchStatsEl,
-      `在庫 ${Math.floor(machine.stock)}/${machineMetrics.maxStock} • ${formatRateYen(machineMetrics.revenuePerSec)}`,
-    );
+    if (multiUnlocked) {
+      this.soloBonusEl.classList.add('is-hidden');
+      this.prevMachineBtn.disabled = false;
+      this.nextMachineBtn.disabled = false;
+      this.setAttr('switchDot', this.switchSiteDot, 'bg', site.signatureColor);
+      this.setText('switchName', this.switchNameEl, machine.customName);
 
-    // Bottom Tactile Dock Buttons
+      this.switchMasterBadge.classList.toggle('is-hidden', !masterActive);
+      if (masterActive) {
+        this.setHtml(
+          'switchMaster',
+          this.switchMasterBadge,
+          `${ICON.sparkle}<span>手動補充 ×${formatMultiplier(machineMetrics.masterTuneMultiplier, 1)} (${Math.ceil(machine.masterTuneRemaining)}秒)</span>`,
+        );
+      }
+      this.setText(
+        'switchStats',
+        this.switchStatsEl,
+        `在庫 ${Math.floor(machine.stock)}/${machineMetrics.maxStock}本 • ${formatRateYen(machineMetrics.revenuePerSec)}`,
+      );
+    } else {
+      this.soloBonusEl.classList.toggle('is-hidden', !masterActive);
+      if (masterActive) {
+        this.setHtml(
+          'soloBonus',
+          this.soloBonusEl,
+          `${ICON.sparkle}<span>手動補充ボーナス：売上×${formatMultiplier(machineMetrics.masterTuneMultiplier, 1)}（あと${Math.ceil(machine.masterTuneRemaining)}秒）</span>`,
+        );
+      }
+    }
+
+    // Bottom Tactile Dock Buttons (3 starter buttons + gated 4th Fever button)
+    const stockFloor = Math.floor(machine.stock);
     const stockPct = Math.max(0, Math.min(100, (machine.stock / Math.max(1, machineMetrics.maxStock)) * 100));
-    this.setText(
+    const room = Math.max(0, machineMetrics.maxStock - stockFloor);
+    const batch = Math.min(room, getManualRestockBatch(state, machine));
+    const batchCost = Math.round(batch * machineMetrics.wholesalePerBottle);
+    let restockFullText = '';
+    let restockShortText = '';
+    if (room <= 0) {
+      restockFullText = `満タン (${machineMetrics.maxStock}本)`;
+      restockShortText = '満タン';
+    } else if (batchCost <= 0) {
+      restockFullText = `在庫 ${stockFloor}/${machineMetrics.maxStock} • 無料`;
+      restockShortText =
+        machineMetrics.maxStock >= 1000
+          ? `${stockFloor}/${machineMetrics.maxStock}`
+          : `${stockFloor}/${machineMetrics.maxStock} 無料`;
+    } else {
+      const yenText = formatYen(batchCost);
+      restockFullText = `在庫 ${stockFloor}/${machineMetrics.maxStock} • 仕入 ${yenText}`;
+      restockShortText =
+        machineMetrics.maxStock >= 1000
+          ? `${stockFloor}/${machineMetrics.maxStock}`
+          : `${stockFloor}/${machineMetrics.maxStock} ${yenText}`;
+    }
+    this.setHtml(
       'restockSub',
       this.restockSubEl,
-      machine.stock >= machineMetrics.maxStock ? `満タン ${machineMetrics.maxStock}` : `${Math.floor(machine.stock)}/${machineMetrics.maxStock}`,
+      `<span class="jh-label-full">${restockFullText}</span><span class="jh-label-short">${restockShortText}</span>`,
     );
     this.setAttr('restockFill', this.restockFillEl, 'width', `${stockPct.toFixed(1)}%`);
-
-    this.doorBtn.classList.toggle('is-door-open', machine.doorOpen);
-    this.setText('doorLabel', this.doorBtnLabel, machine.doorOpen ? '扉閉' : '扉開');
+    this.restockBtn.classList.toggle('is-tutorial-pulse', step === 2);
+    this.restockBtn.classList.toggle(
+      'is-ready-pulse',
+      step === 0 && machine.stock <= Math.max(2, Math.floor(machineMetrics.maxStock * 0.16)),
+    );
 
     const hopperPct = Math.max(
       0,
       Math.min(100, (machine.uncollectedCash / Math.max(1, machineMetrics.hopperCapacity)) * 100),
     );
     this.collectBtn.disabled = machine.uncollectedCash < 1;
-    this.collectBtn.classList.toggle('is-ready-pulse', hopperPct >= 40 && machine.uncollectedCash >= 1);
-    this.setText('collectSub', this.collectSubEl, machine.uncollectedCash < 1 ? '空' : formatYen(machine.uncollectedCash));
+    this.collectBtn.classList.toggle('is-tutorial-pulse', step === 1);
+    this.collectBtn.classList.toggle('is-ready-pulse', step === 0 && hopperPct >= 40 && machine.uncollectedCash >= 1);
+    this.setHtml(
+      'collectSub',
+      this.collectSubEl,
+      machine.uncollectedCash < 1
+        ? '<span class="jh-label-full">コイン箱 空</span><span class="jh-label-short">空</span>'
+        : formatYen(machine.uncollectedCash),
+    );
     this.setAttr('collectFill', this.collectFillEl, 'width', `${hopperPct.toFixed(1)}%`);
 
+    this.feverBtn.classList.toggle('is-hidden', !feverUnlocked);
     this.feverBtn.classList.toggle('is-fever-active', feverActive);
-    this.feverBtn.classList.toggle('is-ready-pulse', !feverActive && state.feverCharge >= 100);
+    this.feverBtn.classList.toggle('is-ready-pulse', feverUnlocked && !feverActive && state.feverCharge >= 100);
     if (feverActive) {
-      this.setText('feverFull', this.feverTitleFullEl, `x${globalMetrics.feverMultiplier.toFixed(1)} 発動中!`);
-      this.setText('feverShort', this.feverTitleShortEl, `x${globalMetrics.feverMultiplier.toFixed(1)}`);
-      this.setText('feverSub', this.feverSubEl, `あと${Math.ceil(state.feverRemainingSec)}秒`);
+      this.setText('feverFull', this.feverTitleFullEl, `×${globalMetrics.feverMultiplier.toFixed(1)} 発動中！`);
+      this.setText('feverShort', this.feverTitleShortEl, `×${globalMetrics.feverMultiplier.toFixed(1)}`);
+      this.setHtml('feverSub', this.feverSubEl, `あと${Math.ceil(state.feverRemainingSec)}秒`);
       const feverRemPct = Math.max(0, Math.min(100, (state.feverRemainingSec / 30) * 100));
       this.setAttr('feverFill', this.feverFillEl, 'width', `${feverRemPct.toFixed(1)}%`);
     } else {
       this.setText('feverFull', this.feverTitleFullEl, '極冷ブースト');
       this.setText('feverShort', this.feverTitleShortEl, '極冷');
       const charge = Math.floor(state.feverCharge);
-      this.setText('feverSub', this.feverSubEl, charge >= 100 ? 'タップで発動!' : `チャージ ${charge}%`);
+      this.setHtml(
+        'feverSub',
+        this.feverSubEl,
+        charge >= 100
+          ? `<span class="jh-label-full">タップで売上${globalMetrics.feverMultiplier.toFixed(0)}倍！</span><span class="jh-label-short">発動OK!</span>`
+          : `<span class="jh-label-full">ゲージ ${charge}%</span><span class="jh-label-short">${charge}%</span>`,
+      );
       this.setAttr('feverFill', this.feverFillEl, 'width', `${Math.max(0, Math.min(100, state.feverCharge)).toFixed(1)}%`);
     }
+
+    this.setHtml(
+      'drawerSub',
+      this.drawerSubEl,
+      expansionUnlocked
+        ? '<span class="jh-label-full">改造・自動化・拠点</span><span class="jh-label-short">改造・拠点</span>'
+        : '<span class="jh-label-full">改造・自動化</span><span class="jh-label-short">改造・自動</span>',
+    );
+    this.drawerToggleBtn.classList.toggle('is-tutorial-pulse', step === 3);
+    this.tabButtons.expansion?.classList.toggle('is-hidden', !expansionUnlocked);
 
     // Throttled upgrade notification pip check (4 Hz)
     const now = performance.now();
@@ -1402,8 +1507,9 @@ export class GameUI {
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 720;
     const isNarrow = vw <= 680;
-    const minY = isNarrow ? 196 : 114;
+    const minY = isNarrow ? 138 : 114;
     const maxY = Math.max(minY, vh - (isNarrow ? 188 : 176));
+    const step = getOnboardingStep(state);
 
     const clampPos = (pt: { x: number; y: number }, marginX: number) => {
       const mx = Math.min(marginX, Math.floor(vw * 0.45));
@@ -1414,8 +1520,12 @@ export class GameUI {
       };
     };
 
-    // Coin hopper prompt
-    const showCoin = Boolean(anchors.coin?.visible && machine.uncollectedCash >= 1);
+    // Coin hopper prompt (show only during Step 1 tutorial or once hopper fills >= 30%)
+    const showCoin = Boolean(
+      anchors.coin?.visible &&
+        machine.uncollectedCash >= 1 &&
+        (step === 1 || machine.uncollectedCash >= machineMetrics.hopperCapacity * 0.3),
+    );
     this.coinPromptBtn.classList.toggle('is-hidden', !showCoin);
     if (showCoin && anchors.coin) {
       const p = clampPos(anchors.coin, 68);
@@ -1423,21 +1533,17 @@ export class GameUI {
       this.setText('coinPromptText', this.coinPromptText, `回収 ${formatYen(machine.uncollectedCash)}`);
     }
 
-    // Low-stock prompt (suppressed when door is already open so interior showcase stays unobstructed)
-    const lowStock = machine.stock <= Math.max(2, Math.floor(machineMetrics.maxStock * 0.16));
-    const showDoor = Boolean(anchors.door?.visible && !machine.doorOpen && lowStock);
+    // Sold-out prompt (suppressed unless actually sold out and door closed)
+    const soldOut = machine.stock <= 0;
+    const showDoor = Boolean(anchors.door?.visible && !machine.doorOpen && soldOut);
     this.doorPromptBtn.classList.toggle('is-hidden', !showDoor);
     if (showDoor && anchors.door) {
       const p = clampPos(anchors.door, 78);
       this.setAttr('doorPromptPos', this.doorPromptBtn, 'transform', `translate3d(${p.x}px, ${p.y}px, 0) translate(-50%, -100%)`);
       this.doorPromptBtn.classList.remove('is-open');
-      this.doorPromptBtn.classList.toggle('is-urgent', machine.stock <= 0);
+      this.doorPromptBtn.classList.add('is-urgent');
       this.setHtml('doorPromptIcon', this.doorPromptIcon, ICON.crate);
-      this.setText(
-        'doorPromptText',
-        this.doorPromptText,
-        machine.stock <= 0 ? '売切！補充サイン' : '補充サイン',
-      );
+      this.setText('doorPromptText', this.doorPromptText, '売切！補充しよう');
     }
 
     // Golden Lucky Can prompt
@@ -1445,8 +1551,9 @@ export class GameUI {
     this.goldenPromptBtn.classList.toggle('is-hidden', !showGolden);
     if (showGolden && anchors.golden) {
       const p = clampPos(anchors.golden, isNarrow ? 112 : 96);
-      this.setAttr('goldenPromptPos', this.goldenPromptBtn, 'transform', `translate3d(${p.x}px, ${p.y}px, 0) translate(-50%, -100%)`);
-      this.setText('goldenPromptText', this.goldenPromptText, `黄金缶！タップ (${Math.ceil(state.goldenCan.remainingSec)}s)`);
+      const goldenY = Math.max(minY, p.y - 12);
+      this.setAttr('goldenPromptPos', this.goldenPromptBtn, 'transform', `translate3d(${p.x}px, ${goldenY}px, 0) translate(-50%, -100%)`);
+      this.setText('goldenPromptText', this.goldenPromptText, `ラッキー黄金缶！タップ (${Math.ceil(state.goldenCan.remainingSec)}s)`);
     }
   }
 
@@ -1503,7 +1610,7 @@ export class GameUI {
   }
 
   public showNewsToast(beat: NewsBeatDef): void {
-    this.newsSourceEl.textContent = `ERA ${beat.era} • ${beat.source}`;
+    this.newsSourceEl.textContent = `第${beat.era}章 • ${beat.source}`;
     this.newsHeadlineEl.textContent = beat.headline;
     this.newsToastEl.classList.remove('is-hidden');
     requestAnimationFrame(() => {
@@ -1515,6 +1622,25 @@ export class GameUI {
     this.newsTimeoutId = window.setTimeout(() => {
       this.hideNewsToast();
     }, 5500);
+  }
+
+  public showUnlockBanner(text: string): void {
+    this.unlockToastEl.innerHTML = `${ICON.sparkle}<span>${escapeHtml(text)}</span>`;
+    this.unlockToastEl.classList.remove('is-hidden');
+    requestAnimationFrame(() => {
+      this.unlockToastEl.classList.add('is-visible');
+    });
+    if (this.unlockToastTimeoutId !== null) {
+      window.clearTimeout(this.unlockToastTimeoutId);
+    }
+    this.unlockToastTimeoutId = window.setTimeout(() => {
+      this.unlockToastEl.classList.remove('is-visible');
+      window.setTimeout(() => {
+        if (!this.unlockToastEl.classList.contains('is-visible')) {
+          this.unlockToastEl.classList.add('is-hidden');
+        }
+      }, 220);
+    }, 4500);
   }
 
   private hideNewsToast(): void {
@@ -1557,7 +1683,7 @@ export class GameUI {
 
   public openDrawer(tab?: DrawerTabId): void {
     if (tab) {
-      this.activeTab = tab;
+      this.activeTab = tab === 'automation' ? 'machine' : tab;
       this.activeSlotPicker = null;
     }
     this.drawerOpen = true;
@@ -1569,10 +1695,15 @@ export class GameUI {
       this.drawerEl.classList.add('is-open');
     });
 
-    (['machine', 'automation', 'expansion', 'archive'] as DrawerTabId[]).forEach((t) => {
+    const expUnlocked = this.lastState ? isExpansionFeatureUnlocked(this.lastState) : false;
+    this.tabButtons.expansion?.classList.toggle('is-hidden', !expUnlocked);
+
+    (['machine', 'expansion', 'archive'] as DrawerTabId[]).forEach((t) => {
+      const btn = this.tabButtons[t];
+      if (!btn) return;
       const isAct = t === this.activeTab;
-      this.tabButtons[t].classList.toggle('is-active', isAct);
-      this.tabButtons[t].setAttribute('aria-selected', String(isAct));
+      btn.classList.toggle('is-active', isAct);
+      btn.setAttribute('aria-selected', String(isAct));
     });
 
     if (this.lastState && this.lastGlobalMetrics) {
@@ -1678,16 +1809,12 @@ export class GameUI {
         const cost = getChassisUpgradeCost(machine, t);
         return `${isChassisUnlockedInTech(state, t) ? 1 : 0}${state.era >= d.requiredEra && state.cash >= cost ? 1 : 0}`;
       }).join('');
-      return `m|${machine.id}|${machine.customName}|${machine.chassisTier}|${machine.slots.join(',')}|${state.era}|${state.unlockedDrinkIds.length}|${this.activeSlotPicker ?? -1}|${modMask}|${chassisMask}|${state.machines.length}`;
-    }
-
-    if (this.activeTab === 'automation') {
       const upgMask = GLOBAL_UPGRADES.map((u) => {
         const lvl = state.globalUpgrades[u.id] ?? 0;
         const cost = getGlobalUpgradeCost(u.id, lvl);
         return `${lvl}:${state.cash >= cost ? 1 : 0}`;
       }).join(',');
-      return `a|${this.upgradeFilter}|${state.era}|${upgMask}`;
+      return `u|${machine.id}|${machine.chassisTier}|${machine.slots.join(',')}|${state.era}|${state.unlockedDrinkIds.length}|${isDrinkSwapUnlocked(state) ? 1 : 0}|${this.activeSlotPicker ?? -1}|${this.boughtDetailsOpen ? 1 : 0}|${modMask}|${chassisMask}|${upgMask}`;
     }
 
     if (this.activeTab === 'expansion') {
@@ -1698,7 +1825,7 @@ export class GameUI {
       return `e|${state.selectedMachineId}|${state.era}|${siteMask}`;
     }
 
-    return `r|${state.machines.map((m) => `${m.id}:${m.customName}:${m.chassisTier}`).join(',')}|${state.unlockedDrinkIds.length}|${state.seenNewsIds.length}|${state.era}`;
+    return `r|${state.machines.map((m) => `${m.id}:${m.customName}:${m.chassisTier}`).join(',')}|${state.selectedMachineId}|${state.unlockedDrinkIds.length}|${state.seenNewsIds.length}|${state.era}`;
   }
 
   private refreshDrawerBodyIfOpen(): void {
@@ -1711,18 +1838,16 @@ export class GameUI {
     const activeEl = document.activeElement as HTMLElement | null;
     const isEditingRename = activeEl?.dataset?.role === 'rename-input';
 
-    if (sig !== this.lastDrawerSignature && !(this.activeTab === 'machine' && isEditingRename)) {
+    if (sig !== this.lastDrawerSignature && !(this.activeTab === 'archive' && isEditingRename)) {
       const tabChanged = this.lastRenderedTab !== this.activeTab;
       this.lastRenderedTab = this.activeTab;
       this.lastDrawerSignature = sig;
-      if (this.activeTab === 'machine') {
-        this.renderMachineTab(state, machine, this.lastMachineMetrics);
-      } else if (this.activeTab === 'automation') {
-        this.renderAutomationTab(state);
-      } else if (this.activeTab === 'expansion') {
+      if (this.activeTab === 'expansion') {
         this.renderExpansionTab(state);
-      } else {
+      } else if (this.activeTab === 'archive') {
         this.renderArchiveTab(state, this.lastGlobalMetrics);
+      } else {
+        this.renderMachineTab(state, machine, this.lastMachineMetrics);
       }
       if (tabChanged) {
         this.drawerBody.scrollTop = 0;
@@ -1742,19 +1867,18 @@ export class GameUI {
     globalMetrics: GlobalMetrics,
   ): void {
     if (this.activeTab === 'machine') {
-      const elElapsed = this.drawerBody.querySelector<HTMLElement>('[data-live="m-elapsed"]');
-      const elSold = this.drawerBody.querySelector<HTMLElement>('[data-live="m-sold"]');
-      const elRev = this.drawerBody.querySelector<HTMLElement>('[data-live="m-rev"]');
+      const elStock = this.drawerBody.querySelector<HTMLElement>('[data-live="m-stock"]');
       const elPace = this.drawerBody.querySelector<HTMLElement>('[data-live="m-pace"]');
-      if (elElapsed) elElapsed.textContent = formatDuration(Math.max(0, state.stats.playTimeSec - machine.unlockedAtSec));
-      if (elSold) elSold.textContent = formatCount(machine.lifetimeSold);
-      if (elRev) elRev.textContent = formatYen(machine.lifetimeRevenue);
-      if (elPace) elPace.textContent = `${formatYen(machineMetrics.avgPrice)} / ${machineMetrics.effectiveSalesPerSec.toFixed(1)}本/秒`;
+      const elCoin = this.drawerBody.querySelector<HTMLElement>('[data-live="m-coin"]');
+      if (elStock) elStock.textContent = `${Math.floor(machine.stock)} / ${machineMetrics.maxStock}本`;
+      if (elPace) elPace.textContent = formatRateYen(machineMetrics.revenuePerSec);
+      if (elCoin) elCoin.textContent = `${formatYen(machine.uncollectedCash)} / ${formatYen(machineMetrics.hopperCapacity)}`;
     } else if (this.activeTab === 'expansion') {
       for (const m of state.machines) {
         const el = this.drawerBody.querySelector<HTMLElement>(`[data-site-live="${m.siteId}"]`);
         if (el) {
-          el.textContent = `在庫 ${Math.floor(m.stock)}/${m.maxStock} • 未回収 ${formatYen(m.uncollectedCash)} • 累計 ${formatYen(m.lifetimeRevenue)}`;
+          const mm = computeMachineMetrics(state, m);
+          el.textContent = `在庫 ${Math.floor(m.stock)}/${mm.maxStock}本 • コイン箱 ${formatYen(m.uncollectedCash)} • 売上 ${formatRateYen(mm.revenuePerSec)}`;
         }
       }
     } else if (this.activeTab === 'archive') {
@@ -1763,348 +1887,289 @@ export class GameUI {
       const elSold = this.drawerBody.querySelector<HTMLElement>('[data-live="a-sold"]');
       const elPeak = this.drawerBody.querySelector<HTMLElement>('[data-live="a-peak"]');
       const elTime = this.drawerBody.querySelector<HTMLElement>('[data-live="a-time"]');
-      if (elGoalRev) elGoalRev.textContent = `${formatYen(state.stats.totalRevenue)} / ${formatYen(GRAND_GOAL_REVENUE, 0)}`;
+      if (elGoalRev) {
+        elGoalRev.textContent =
+          state.era >= 2
+            ? `${formatYen(state.stats.totalRevenue)} / ${formatYen(GRAND_GOAL_REVENUE, 0)}`
+            : formatYen(state.stats.totalRevenue);
+      }
       if (elGoalBar) elGoalBar.style.width = `${Math.min(100, globalMetrics.grandGoalProgressRatio * 100).toFixed(2)}%`;
-      if (elSold) elSold.textContent = `${formatCount(state.stats.totalSold)} / ${formatCount(GRAND_GOAL_BOTTLES)}`;
+      if (elSold) {
+        elSold.textContent =
+          state.era >= 2
+            ? `${formatCount(state.stats.totalSold)} / ${formatCount(GRAND_GOAL_BOTTLES)}`
+            : formatCount(state.stats.totalSold);
+      }
       if (elPeak) elPeak.textContent = formatRateYen(state.stats.peakRevenuePerSec);
       if (elTime) elTime.textContent = formatDuration(state.stats.playTimeSec);
     }
   }
 
   private renderMachineTab(state: GameState, machine: VendingMachineState, metrics: MachineMetrics): void {
-    const site = SITE_MAP[machine.siteId];
     const currentChassisIdx = CHASSIS_ORDER.indexOf(machine.chassisTier);
-    const canCycle = state.machines.length > 1;
-    const elapsed = Math.max(0, state.stats.playTimeSec - machine.unlockedAtSec);
+    const boughtRows: Array<{ title: string; badge: string }> = [
+      { title: CHASSIS_DEFS[machine.chassisTier].name, badge: '現在の本体' },
+    ];
 
-    const slotButtonsHtml = ([0, 1, 2, 3] as const)
-      .map((slotIdx) => {
-        const drink = DRINK_MAP[machine.slots[slotIdx]];
-        const temp = getTempLabel(drink.temperature);
-        const isSel = this.activeSlotPicker === slotIdx;
-        return `
-          <button type="button" class="jh-btn jh-slot-btn ${isSel ? 'is-selected' : ''}" data-action="toggle-slot-picker" data-slot="${slotIdx}">
-            ${renderDrinkSvg(drink.vessel, drink.primaryColor, drink.accentColor, drink.temperature)}
-            <span class="jh-temp-pill ${temp.cls}">${temp.label}</span>
-            <span style="font-size:11.5px;font-weight:900;line-height:1.2;">${escapeHtml(drink.shortName)}</span>
-            <span class="jh-num" style="font-size:10.5px;color:var(--jh-ink-soft);">${formatYen(drink.basePrice)}</span>
-          </button>
-        `;
-      })
-      .join('');
+    // 1. Optional 4-slot drink swapper (only when >4 drinks unlocked so minute-1 stays clean)
+    let drinkSectionHtml = '';
+    if (isDrinkSwapUnlocked(state)) {
+      const slotButtonsHtml = ([0, 1, 2, 3] as const)
+        .map((slotIdx) => {
+          const drink = DRINK_MAP[machine.slots[slotIdx]];
+          const temp = getTempLabel(drink.temperature);
+          const isSel = this.activeSlotPicker === slotIdx;
+          return `
+            <button type="button" class="jh-btn jh-slot-btn ${isSel ? 'is-selected' : ''}" data-action="toggle-slot-picker" data-slot="${slotIdx}">
+              ${renderDrinkSvg(drink.vessel, drink.primaryColor, drink.accentColor, drink.temperature)}
+              <span class="jh-temp-pill ${temp.cls}">${temp.label}</span>
+              <span style="font-size:11.5px;font-weight:900;line-height:1.2;">${escapeHtml(drink.shortName)}</span>
+              <span class="jh-num" style="font-size:10.5px;color:var(--jh-ink-soft);">${formatYen(drink.basePrice)}</span>
+            </button>
+          `;
+        })
+        .join('');
 
-    const pickerHtml =
-      this.activeSlotPicker !== null
-        ? `<div class="jh-drink-picker">
-            <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:900;">
-              <span>スロット ${this.activeSlotPicker + 1} の商品を選択（解放済 ${state.unlockedDrinkIds.length}/16）</span>
-              <button type="button" class="jh-btn" style="min-height:32px;padding:2px 8px;font-size:11px;" data-action="toggle-slot-picker" data-slot="${this.activeSlotPicker}">閉じる</button>
-            </div>
-            <div class="jh-picker-grid">
-              ${state.unlockedDrinkIds
-                .map((dId) => {
-                  const d = DRINK_MAP[dId];
-                  const t = getTempLabel(d.temperature);
-                  const active = machine.slots[this.activeSlotPicker!] === dId;
-                  return `
-                    <button type="button" class="jh-btn jh-picker-item ${active ? 'jh-btn--gold' : ''}" data-action="pick-drink" data-slot="${this.activeSlotPicker}" data-drink="${d.id}">
-                      ${renderDrinkSvg(d.vessel, d.primaryColor, d.accentColor, d.temperature)}
-                      <div style="min-width:0;display:flex;flex-direction:column;gap:2px;">
-                        <span class="jh-temp-pill ${t.cls}" style="width:fit-content;">${t.label}</span>
-                        <span style="font-size:11.5px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(d.shortName)}</span>
-                        <span class="jh-num" style="font-size:10.5px;">${formatYen(d.basePrice)}</span>
-                      </div>
-                    </button>
-                  `;
-                })
-                .join('')}
-            </div>
-          </div>`
-        : '';
+      const pickerHtml =
+        this.activeSlotPicker !== null
+          ? `<div class="jh-drink-picker">
+              <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:900;">
+                <span>${this.activeSlotPicker + 1}番目の商品をえらぶ（${state.unlockedDrinkIds.length}種）</span>
+                <button type="button" class="jh-btn" style="min-height:32px;padding:2px 8px;font-size:11px;" data-action="toggle-slot-picker" data-slot="${this.activeSlotPicker}">閉じる</button>
+              </div>
+              <div class="jh-picker-grid">
+                ${state.unlockedDrinkIds
+                  .map((dId) => {
+                    const d = DRINK_MAP[dId];
+                    const t = getTempLabel(d.temperature);
+                    const active = machine.slots[this.activeSlotPicker!] === dId;
+                    return `
+                      <button type="button" class="jh-btn jh-picker-item ${active ? 'jh-btn--gold' : ''}" data-action="pick-drink" data-slot="${this.activeSlotPicker}" data-drink="${d.id}">
+                        ${renderDrinkSvg(d.vessel, d.primaryColor, d.accentColor, d.temperature)}
+                        <div style="min-width:0;display:flex;flex-direction:column;gap:2px;">
+                          <span class="jh-temp-pill ${t.cls}" style="width:fit-content;">${t.label}</span>
+                          <span style="font-size:11.5px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(d.shortName)}</span>
+                          <span class="jh-num" style="font-size:10.5px;">${formatYen(d.basePrice)}</span>
+                        </div>
+                      </button>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            </div>`
+          : '';
 
-    const chassisHtml = CHASSIS_ORDER.map((tier, idx) => {
-      const def = CHASSIS_DEFS[tier];
-      const cost = getChassisUpgradeCost(machine, tier);
-      const isCurrent = tier === machine.chassisTier;
-      const isPassed = idx < currentChassisIdx;
-      const techReq = CHASSIS_TECH_REQUIREMENT[tier];
-      const hasTech = isChassisUnlockedInTech(state, tier);
-      const eraOk = state.era >= def.requiredEra;
-      const canAfford = state.cash >= cost;
-
-      let actionHtml = '';
-      if (isCurrent) {
-        actionHtml = `<span class="jh-badge jh-badge--ok">${ICON.check}<span>稼働中</span></span>`;
-      } else if (isPassed) {
-        actionHtml = `<span class="jh-badge">換装済</span>`;
-      } else if (!hasTech && techReq) {
-        actionHtml = `<button type="button" class="jh-btn" style="min-height:38px;font-size:11.5px;" data-action="jump-tech-tab">${ICON.lock}<span>要技術: ${escapeHtml(GLOBAL_UPGRADE_MAP[techReq].name)}</span></button>`;
-      } else if (!eraOk) {
-        actionHtml = `<span class="jh-badge jh-badge--era">${ICON.lock}<span>ERA ${def.requiredEra} 解禁</span></span>`;
-      } else {
-        actionHtml = `<button type="button" class="jh-btn ${canAfford ? 'jh-btn--crimson' : ''}" ${canAfford ? '' : 'disabled'} data-action="upgrade-chassis" data-tier="${tier}">換装する <span class="jh-num">${formatYen(cost)}</span></button>`;
-      }
-
-      return `
-        <div class="jh-item-card ${isCurrent ? 'is-owned' : ''}">
-          <div>
-            <div class="jh-item-head">
-              <span class="jh-item-title">${escapeHtml(def.name)}</span>
-              <span class="jh-badge">ERA ${def.requiredEra}</span>
-            </div>
-            <div class="jh-item-desc" style="margin-top:4px;">${escapeHtml(def.description)}</div>
-            <div class="jh-num" style="margin-top:5px;font-size:11px;font-weight:900;color:#0369a1;">速度 x${def.rateMultiplier} • 在庫 +${def.capacityBonus} • 金庫 +${formatYen(def.hopperBonus)}</div>
+      drinkSectionHtml = `
+        <div>
+          <div class="jh-section-title">
+            <span>${ICON.can} 売るドリンクを選ぶ（押して入替）</span>
           </div>
-          <div style="display:flex;justify-content:flex-end;">${actionHtml}</div>
+          <div class="jh-slots-grid">${slotButtonsHtml}</div>
+          ${pickerHtml}
         </div>
       `;
-    }).join('');
+    }
 
-    const modsHtml = MACHINE_MODS.map((mod) => {
-      const owned = machine.mods[mod.id];
+    // 2. Machine upgrades: next unlocked chassis + unowned current-era mods ONLY
+    const machineUpgradeCards: string[] = [];
+    const nextTier = CHASSIS_ORDER[currentChassisIdx + 1];
+    if (nextTier) {
+      const nextDef = CHASSIS_DEFS[nextTier];
+      if (isChassisUnlockedInTech(state, nextTier) && state.era >= nextDef.requiredEra) {
+        const cost = getChassisUpgradeCost(machine, nextTier);
+        const canAfford = state.cash >= cost;
+        machineUpgradeCards.push(`
+          <div class="jh-item-card">
+            <div>
+              <div class="jh-item-head">
+                <span class="jh-item-title">${ICON.crown}<span>本体を「${escapeHtml(nextDef.name)}」へ交換</span></span>
+                <span class="jh-badge jh-badge--era">本体</span>
+              </div>
+              <div class="jh-item-desc" style="margin-top:4px;">${escapeHtml(nextDef.description)}</div>
+              <div class="jh-num" style="margin-top:5px;font-size:11px;font-weight:900;color:#0f766e;">
+                売れる速さ ×${nextDef.rateMultiplier} • 入る本数 +${nextDef.capacityBonus}本 • コイン箱 +${formatYen(nextDef.hopperBonus)}
+              </div>
+            </div>
+            <div style="display:flex;justify-content:flex-end;">
+              <button type="button" class="jh-btn ${canAfford ? 'jh-btn--crimson' : ''}" ${canAfford ? '' : 'disabled'} data-action="upgrade-chassis" data-tier="${nextTier}">
+                交換する <span class="jh-num">${formatYen(cost)}</span>
+              </button>
+            </div>
+          </div>
+        `);
+      }
+    }
+
+    for (const mod of MACHINE_MODS) {
+      if (machine.mods[mod.id]) {
+        boughtRows.push({ title: mod.name, badge: '装着済み' });
+        continue;
+      }
+      if (!isModUnlocked(state, mod.id)) continue;
       const modCost = getModCost(machine, mod.id);
-      const eraOk = isModUnlocked(state, mod.id);
       const canAfford = state.cash >= modCost;
       const iconSvg = ICON[getModIcon(mod.id)];
+      const effectParts = [`売れる速さ ×${mod.rateMultiplier}`];
+      if (mod.capacityBonus > 0) effectParts.push(`入る本数 +${mod.capacityBonus}本`);
+      if (mod.id === 'icReader') effectParts.push('売上の60%自動入金');
+      else if (mod.hopperBonus > 0) effectParts.push(`コイン箱 +${formatYen(mod.hopperBonus)}`);
 
-      let footerHtml = '';
-      if (owned) {
-        footerHtml = `<span class="jh-badge jh-badge--ok">${ICON.check}<span>実装済</span></span>`;
-      } else if (!eraOk) {
-        footerHtml = `<span class="jh-badge jh-badge--era">${ICON.lock}<span>ERA ${mod.requiredEra}</span></span>`;
-      } else {
-        footerHtml = `<button type="button" class="jh-btn ${canAfford ? 'jh-btn--gold' : ''}" ${canAfford ? '' : 'disabled'} data-action="buy-mod" data-mod="${mod.id}">実装 <span class="jh-num">${formatYen(modCost)}</span></button>`;
-      }
-
-      return `
-        <div class="jh-item-card ${owned ? 'is-owned' : ''}">
+      machineUpgradeCards.push(`
+        <div class="jh-item-card">
           <div>
             <div class="jh-item-head">
               <span class="jh-item-title">${iconSvg}<span>${escapeHtml(mod.name)}</span></span>
-              <span class="jh-badge">ERA ${mod.requiredEra}</span>
             </div>
-            <div class="jh-item-desc" style="margin-top:4px;">${escapeHtml(mod.description)}</div>
+            <div style="margin-top:5px;">
+              <span class="jh-badge" style="background:#0f766e;">${escapeHtml(effectParts.join(' • '))}</span>
+            </div>
+            <div class="jh-item-desc" style="margin-top:5px;">${escapeHtml(mod.description)}</div>
           </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <span class="jh-num" style="font-size:11px;font-weight:900;color:#0f766e;">速度x${mod.rateMultiplier}${mod.capacityBonus > 0 ? ` • 容量+${mod.capacityBonus}` : ''}</span>
-            ${footerHtml}
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="button" class="jh-btn ${canAfford ? 'jh-btn--gold' : ''}" ${canAfford ? '' : 'disabled'} data-action="buy-mod" data-mod="${mod.id}">
+              つける <span class="jh-num">${formatYen(modCost)}</span>
+            </button>
           </div>
         </div>
-      `;
-    }).join('');
+      `);
+    }
 
-    const legendBadge =
-      machine.index === 1
-        ? `<span class="jh-badge jh-badge--warn">${ICON.crown}<span>1号機 伝説補正 x${metrics.foundingLegendMultiplier.toFixed(2)}</span></span>`
+    // 3. Global upgrades: unmaxed current-era items ONLY (zero future-era spoilers)
+    const globalUpgradeCards: string[] = [];
+    for (const u of GLOBAL_UPGRADES) {
+      const level = state.globalUpgrades[u.id] ?? 0;
+      if (level >= u.maxLevel) {
+        boughtRows.push({ title: u.name, badge: u.maxLevel > 1 ? `Lv.${level} MAX` : '取得済み' });
+        continue;
+      }
+      if (u.era > state.era) continue;
+      if (u.requiresUpgrade && (state.globalUpgrades[u.requiresUpgrade] ?? 0) < 1) continue;
+
+      const cost = getGlobalUpgradeCost(u.id, level);
+      const canAfford = state.cash >= cost;
+      const levelBadge = u.maxLevel > 1 ? `<span class="jh-badge jh-num">Lv.${level}/${u.maxLevel}</span>` : '';
+
+      globalUpgradeCards.push(`
+        <div class="jh-item-card">
+          <div>
+            <div class="jh-item-head">
+              <span class="jh-item-title">${getUpgradeIcon(u)}<span>${escapeHtml(u.name)}</span></span>
+              ${levelBadge}
+            </div>
+            <div style="margin-top:5px;">
+              <span class="jh-badge" style="background:#0f766e;">${escapeHtml(u.effectLabel)}</span>
+            </div>
+            <div class="jh-item-desc" style="margin-top:5px;">${escapeHtml(u.description)}</div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="button" class="jh-btn ${canAfford ? 'jh-btn--crimson' : ''}" ${canAfford ? '' : 'disabled'} data-action="buy-upgrade" data-upgrade="${u.id}">
+              強化する <span class="jh-num">${formatYen(cost)}</span>
+            </button>
+          </div>
+        </div>
+      `);
+    }
+
+    const boughtHtml =
+      boughtRows.length > 0
+        ? `
+      <details class="jh-bought-details" ${this.boughtDetailsOpen ? 'open' : ''}>
+        <summary>導入済みの強化（${boughtRows.length}件）</summary>
+        <div class="jh-bought-list">
+          ${boughtRows
+            .map(
+              (r) => `
+            <div class="jh-bought-row">
+              <span>${escapeHtml(r.title)}</span>
+              <span class="jh-badge jh-badge--ok">${escapeHtml(r.badge)}</span>
+            </div>
+          `,
+            )
+            .join('')}
+        </div>
+      </details>
+    `
         : '';
 
     this.drawerBody.innerHTML = `
       <div class="jh-card">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
-          <div style="display:flex;align-items:center;gap:6px;">
-            <button type="button" class="jh-btn" style="min-height:36px;min-width:36px;padding:0;" ${canCycle ? '' : 'disabled'} data-action="cycle-machine" data-dir="-1" aria-label="前の自販機">${ICON.chevronLeft}</button>
-            <strong style="font-size:14px;">${machine.index}号機 • ${escapeHtml(site.name)}</strong>
-            <button type="button" class="jh-btn" style="min-height:36px;min-width:36px;padding:0;" ${canCycle ? '' : 'disabled'} data-action="cycle-machine" data-dir="1" aria-label="次の自販機">${ICON.chevronRight}</button>
-          </div>
-          ${legendBadge}
-        </div>
-        <div class="jh-rename-row">
-          <input type="text" maxlength="24" class="jh-input" data-role="rename-input" value="${escapeHtml(machine.customName)}" aria-label="自販機の名前" />
-          <button type="button" class="jh-btn" style="min-height:38px;" data-action="save-rename">${ICON.edit}<span>名前保存</span></button>
-        </div>
-        <div class="jh-stat-strip">
+        <div class="jh-stat-strip jh-stat-strip--3">
           <div class="jh-stat-cell">
-            <div class="jh-stat-label">設置経過</div>
-            <div class="jh-stat-val jh-num" data-live="m-elapsed">${formatDuration(elapsed)}</div>
+            <div class="jh-stat-label">入っている缶</div>
+            <div class="jh-stat-val jh-num" data-live="m-stock">${Math.floor(machine.stock)} / ${metrics.maxStock}本</div>
+            ${metrics.autoRestockPerSec > 0 ? `<div style="font-size:10px;font-weight:800;color:#059669;">自動 +${metrics.autoRestockPerSec.toFixed(1)}本/秒</div>` : ''}
           </div>
           <div class="jh-stat-cell">
-            <div class="jh-stat-label">累計販売</div>
-            <div class="jh-stat-val jh-num" data-live="m-sold">${formatCount(machine.lifetimeSold)}</div>
+            <div class="jh-stat-label">1秒の売上目安</div>
+            <div class="jh-stat-val jh-num" data-live="m-pace">${formatRateYen(metrics.revenuePerSec)}</div>
           </div>
           <div class="jh-stat-cell">
-            <div class="jh-stat-label">累計売上</div>
-            <div class="jh-stat-val jh-num" data-live="m-rev">${formatYen(machine.lifetimeRevenue)}</div>
+            <div class="jh-stat-label">コイン箱</div>
+            <div class="jh-stat-val jh-num" data-live="m-coin">${formatYen(machine.uncollectedCash)} / ${formatYen(metrics.hopperCapacity)}</div>
+            ${metrics.autoCollectRatio > 0 ? `<div style="font-size:10px;font-weight:800;color:#0369a1;">自動入金 ${Math.round(metrics.autoCollectRatio * 100)}%</div>` : ''}
           </div>
-          <div class="jh-stat-cell">
-            <div class="jh-stat-label">単価 / ペース</div>
-            <div class="jh-stat-val jh-num" data-live="m-pace">${formatYen(metrics.avgPrice)} / ${metrics.effectiveSalesPerSec.toFixed(1)}本/秒</div>
-          </div>
-        </div>
-        <div class="jh-npc-quote">
-          <strong>${escapeHtml(site.regularNpc.name)}</strong>（${escapeHtml(site.regularNpc.role)}）: ${escapeHtml(site.regularNpc.quotesByEra[state.era])}
         </div>
       </div>
 
-      <div>
-        <div class="jh-section-title">
-          <span>${ICON.can} 取り扱い商品（4スロット入替）</span>
-          <span style="font-size:11px;color:var(--jh-ink-soft);">タップで銘柄変更</span>
-        </div>
-        <div class="jh-slots-grid">${slotButtonsHtml}</div>
-        ${pickerHtml}
-      </div>
+      ${drinkSectionHtml}
 
-      <div>
-        <div class="jh-section-title">
-          <span>${ICON.crown} 筐体グレード換装（1号機も宇宙仕様へ魔改造可能）</span>
+      ${
+        machineUpgradeCards.length > 0
+          ? `
+        <div>
+          <div class="jh-section-title"><span>${ICON.wrench} この自販機をパワーアップ</span></div>
+          <div class="jh-list-grid">${machineUpgradeCards.join('')}</div>
         </div>
-        <div class="jh-list-grid">${chassisHtml}</div>
-      </div>
+      `
+          : ''
+      }
 
-      <div>
-        <div class="jh-section-title">
-          <span>${ICON.wrench} 物理アタッチメント改造（8種・3D外観に反映）</span>
+      ${
+        globalUpgradeCards.length > 0
+          ? `
+        <div>
+          <div class="jh-section-title"><span>${ICON.truck} 自動化する・売上を伸ばす</span></div>
+          <div class="jh-list-grid">${globalUpgradeCards.join('')}</div>
         </div>
-        <div class="jh-list-grid">${modsHtml}</div>
-      </div>
+      `
+          : ''
+      }
+
+      ${boughtHtml}
     `;
-  }
 
-  private renderAutomationTab(state: GameState): void {
-    const filters: Array<{ id: UpgradeFilter; label: string }> = [
-      { id: 'all', label: 'すべて' },
-      { id: 'logistics', label: '物流' },
-      { id: 'automation', label: '自動化' },
-      { id: 'tech', label: '技術' },
-      { id: 'scale', label: '規模' },
-    ];
-
-    const filterHtml = filters
-      .map(
-        (f) =>
-          `<button type="button" class="jh-btn jh-filter-chip ${this.upgradeFilter === f.id ? 'is-active' : ''}" data-action="filter-upgrades" data-filter="${f.id}">${f.label}</button>`,
-      )
-      .join('');
-
-    const list = GLOBAL_UPGRADES.filter((u) => this.upgradeFilter === 'all' || u.category === this.upgradeFilter);
-
-    const cardsHtml = list
-      .map((u) => {
-        const level = state.globalUpgrades[u.id] ?? 0;
-        const isMax = level >= u.maxLevel;
-        const cost = getGlobalUpgradeCost(u.id, level);
-        const eraOk = state.era >= u.era;
-        const reqOk = !u.requiresUpgrade || (state.globalUpgrades[u.requiresUpgrade] ?? 0) > 0;
-        const canAfford = !isMax && eraOk && reqOk && state.cash >= cost;
-
-        let actionHtml = '';
-        if (isMax) {
-          actionHtml = `<span class="jh-badge jh-badge--ok">${ICON.check}<span>MAX到達</span></span>`;
-        } else if (!eraOk) {
-          actionHtml = `<span class="jh-badge jh-badge--era">${ICON.lock}<span>ERA ${u.era} で解禁</span></span>`;
-        } else if (!reqOk && u.requiresUpgrade) {
-          actionHtml = `<span class="jh-badge jh-badge--warn">${ICON.lock}<span>前提: ${escapeHtml(GLOBAL_UPGRADE_MAP[u.requiresUpgrade].name)}</span></span>`;
-        } else {
-          actionHtml = `<button type="button" class="jh-btn ${canAfford ? 'jh-btn--crimson' : ''}" ${canAfford ? '' : 'disabled'} data-action="buy-upgrade" data-upgrade="${u.id}">強化 <span class="jh-num">${formatYen(cost)}</span></button>`;
-        }
-
-        return `
-          <div class="jh-item-card ${isMax ? 'is-owned' : ''}">
-            <div>
-              <div class="jh-item-head">
-                <span class="jh-item-title">${getUpgradeIcon(u)}<span>${escapeHtml(u.name)}</span></span>
-                <span class="jh-badge jh-num">Lv.${level}/${u.maxLevel}</span>
-              </div>
-              <div style="display:flex;gap:5px;margin-top:5px;flex-wrap:wrap;">
-                <span class="jh-badge">${CATEGORY_LABELS[u.category]}</span>
-                <span class="jh-badge jh-badge--era">ERA ${u.era}</span>
-                <span class="jh-badge" style="background:#0f766e;">${escapeHtml(u.effectLabel)}</span>
-              </div>
-              <div class="jh-item-desc" style="margin-top:6px;">${escapeHtml(u.description)}</div>
-            </div>
-            <div style="display:flex;justify-content:flex-end;">${actionHtml}</div>
-          </div>
-        `;
-      })
-      .join('');
-
-    this.drawerBody.innerHTML = `
-      <div class="jh-filter-row">${filterHtml}</div>
-      <div class="jh-list-grid">${cardsHtml}</div>
-    `;
+    const detailsEl = this.drawerBody.querySelector<HTMLDetailsElement>('.jh-bought-details');
+    detailsEl?.addEventListener('toggle', () => {
+      this.boughtDetailsOpen = detailsEl.open;
+    });
   }
 
   private renderExpansionTab(state: GameState): void {
-    const cardsHtml = SITES.map((site) => {
-      const ownedMachine = state.machines.find((m) => m.siteId === site.id);
-      const isSelected = ownedMachine?.id === state.selectedMachineId;
-      const canAfford = state.cash >= site.unlockCost;
-
-      if (ownedMachine) {
+    const ownedSites = new Set(state.machines.map((m) => m.siteId));
+    const ownedCards = SITES.filter((site) => ownedSites.has(site.id))
+      .map((site) => {
+        const ownedMachine = state.machines.find((m) => m.siteId === site.id)!;
+        const isSelected = ownedMachine.id === state.selectedMachineId;
+        const mMetrics = computeMachineMetrics(state, ownedMachine);
         return `
           <div class="jh-item-card ${isSelected ? 'is-active-machine' : 'is-owned'}">
             <div>
               <div class="jh-item-head">
                 <span class="jh-item-title">
                   <span class="jh-site-dot" style="background:${site.signatureColor};border-color:#0f172a;"></span>
-                  <span>${site.order}. ${escapeHtml(site.name)}</span>
+                  <span>${site.order}台目：${escapeHtml(site.name)}</span>
                 </span>
-                <span class="jh-badge ${isSelected ? 'jh-badge--warn' : 'jh-badge--ok'}">${isSelected ? '現在操作中' : '稼働中'}</span>
+                <span class="jh-badge ${isSelected ? 'jh-badge--warn' : 'jh-badge--ok'}">${isSelected ? 'いま操作中' : '営業中'}</span>
               </div>
-              <div style="font-size:12px;font-weight:900;margin-top:4px;">${escapeHtml(ownedMachine.customName)} (${escapeHtml(CHASSIS_DEFS[ownedMachine.chassisTier].name)})</div>
-              <div class="jh-item-desc" style="margin-top:3px;">${escapeHtml(site.subtitle)} • 客足 x${formatNumber(site.trafficMultiplier, 1)}</div>
+              <div style="font-size:12px;font-weight:900;margin-top:4px;">${escapeHtml(ownedMachine.customName)}（${escapeHtml(CHASSIS_DEFS[ownedMachine.chassisTier].name)}）</div>
+              <div class="jh-item-desc" style="margin-top:3px;">${escapeHtml(site.subtitle)} • 売れやすさ ×${formatMultiplier(site.trafficMultiplier, 1)}</div>
               <div class="jh-num" style="margin-top:5px;font-size:11px;font-weight:900;color:#0369a1;" data-site-live="${site.id}">
-                在庫 ${Math.floor(ownedMachine.stock)}/${ownedMachine.maxStock} • 未回収 ${formatYen(ownedMachine.uncollectedCash)} • 累計 ${formatYen(ownedMachine.lifetimeRevenue)}
+                在庫 ${Math.floor(ownedMachine.stock)}/${mMetrics.maxStock}本 • コイン箱 ${formatYen(ownedMachine.uncollectedCash)} • 売上 ${formatRateYen(mMetrics.revenuePerSec)}
               </div>
             </div>
             <div style="display:flex;justify-content:flex-end;">
               <button type="button" class="jh-btn jh-btn--cyan" data-action="visit-site" data-site="${site.id}">
-                ${ICON.door}<span>${isSelected ? 'この自販機を表示' : 'この自販機へ移動'}</span>
-              </button>
-            </div>
-          </div>
-        `;
-      }
-
-      return `
-        <div class="jh-item-card">
-          <div>
-            <div class="jh-item-head">
-              <span class="jh-item-title">
-                <span class="jh-site-dot" style="background:${site.signatureColor};border-color:#0f172a;"></span>
-                <span>${site.order}. ${escapeHtml(site.name)}</span>
-              </span>
-              <span class="jh-badge jh-badge--era">ERA ${site.era}</span>
-            </div>
-            <div class="jh-item-desc" style="margin-top:4px;">${escapeHtml(site.subtitle)}</div>
-            <div style="margin-top:5px;font-size:11px;font-weight:800;color:#475569;">
-              客足倍率 <strong class="jh-num">x${formatNumber(site.trafficMultiplier, 1)}</strong> • 常連: ${escapeHtml(site.regularNpc.name)}
-            </div>
-          </div>
-          <div style="display:flex;justify-content:flex-end;">
-            <button type="button" class="jh-btn ${canAfford ? 'jh-btn--crimson' : ''}" ${canAfford ? '' : 'disabled'} data-action="unlock-site" data-site="${site.id}">
-              新規設置 <span class="jh-num">${formatYen(site.unlockCost)}</span>
-            </button>
-          </div>
-        </div>
-      `;
-    }).join('');
-
-    this.drawerBody.innerHTML = `<div class="jh-list-grid">${cardsHtml}</div>`;
-  }
-
-  private renderArchiveTab(state: GameState, globalMetrics: GlobalMetrics): void {
-    const goalPct = Math.min(100, globalMetrics.grandGoalProgressRatio * 100).toFixed(2);
-
-    const ledgerHtml = state.machines
-      .map((m) => {
-        const site = SITE_MAP[m.siteId];
-        const isCurrent = m.id === state.selectedMachineId;
-        return `
-          <div class="jh-item-card ${isCurrent ? 'is-active-machine' : ''}">
-            <div class="jh-item-head">
-              <span class="jh-item-title">
-                <span class="jh-site-dot" style="background:${site.signatureColor};border-color:#0f172a;"></span>
-                <span>${escapeHtml(m.customName)}</span>
-              </span>
-              <span class="jh-badge">${escapeHtml(CHASSIS_DEFS[m.chassisTier].name)}</span>
-            </div>
-            <div class="jh-num" style="font-size:11.5px;font-weight:800;color:var(--jh-ink-soft);">
-              ${escapeHtml(site.name)} • 販売 ${formatCount(m.lifetimeSold)} • 売上 ${formatYen(m.lifetimeRevenue)}
-            </div>
-            <div style="display:flex;justify-content:flex-end;">
-              <button type="button" class="jh-btn jh-btn--cyan" style="min-height:38px;" data-action="select-machine" data-machine="${m.id}">
-                ${ICON.door}<span>操作する</span>
+                ${ICON.door}<span>${isSelected ? 'ここを表示中' : '見に行く'}</span>
               </button>
             </div>
           </div>
@@ -2112,43 +2177,73 @@ export class GameUI {
       })
       .join('');
 
-    const encycHtml = DRINKS.map((d) => {
-      const unlocked = state.unlockedDrinkIds.includes(d.id);
-      const t = getTempLabel(d.temperature);
-      return `
-        <div class="jh-item-card ${unlocked ? '' : 'is-locked'}" style="${unlocked ? '' : 'opacity:0.72;background:#e2e8f0;'}">
-          <div style="display:flex;align-items:center;gap:8px;">
-            ${renderDrinkSvg(d.vessel, d.primaryColor, d.accentColor, d.temperature, !unlocked)}
-            <div style="min-width:0;">
-              <span class="jh-temp-pill ${unlocked ? t.cls : ''}" style="${unlocked ? '' : 'background:#475569;'}">${unlocked ? t.label : `ERA ${d.era}`}</span>
-              <div style="font-size:12px;font-weight:900;margin-top:2px;">${unlocked ? escapeHtml(d.name) : '???（未解禁）'}</div>
-              <div class="jh-num" style="font-size:11px;font-weight:800;color:#b45309;">${unlocked ? formatYen(d.basePrice) : '開発待ち'}</div>
+    const unownedSites = SITES.filter((site) => !ownedSites.has(site.id));
+    const nextSite = unownedSites[0];
+    const remainingHidden = Math.max(0, unownedSites.length - 1);
+
+    let nextSiteHtml = '';
+    if (nextSite) {
+      const canAfford = state.cash >= nextSite.unlockCost;
+      nextSiteHtml = `
+        <div class="jh-item-card">
+          <div>
+            <div class="jh-item-head">
+              <span class="jh-item-title">
+                <span class="jh-site-dot" style="background:${nextSite.signatureColor};border-color:#0f172a;"></span>
+                <span>次の候補：${nextSite.order}台目「${escapeHtml(nextSite.name)}」</span>
+              </span>
+              <span class="jh-badge jh-badge--era">NEW</span>
+            </div>
+            <div class="jh-item-desc" style="margin-top:4px;">${escapeHtml(nextSite.subtitle)}</div>
+            <div style="margin-top:5px;font-size:11px;font-weight:800;color:#475569;">
+              売れやすさ <strong class="jh-num">×${formatMultiplier(nextSite.trafficMultiplier, 1)}</strong> • 常連さん: ${escapeHtml(nextSite.regularNpc.name)}
             </div>
           </div>
-          <div class="jh-item-desc">${unlocked ? escapeHtml(d.tagline) : `時代 ERA ${d.era} に到達すると解禁されます。`}</div>
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="button" class="jh-btn ${canAfford ? 'jh-btn--crimson' : ''}" ${canAfford ? '' : 'disabled'} data-action="unlock-site" data-site="${nextSite.id}">
+              ここに出店する <span class="jh-num">${formatYen(nextSite.unlockCost)}</span>
+            </button>
+          </div>
         </div>
       `;
-    }).join('');
+    }
 
-    const seenBeats = NEWS_BEATS.filter((b) => state.seenNewsIds.includes(b.id)).reverse();
-    const newsHtml =
-      seenBeats.length > 0
-        ? seenBeats
-            .map(
-              (b) => `
-              <div class="jh-news-entry">
-                <div style="font-size:10.5px;font-weight:900;color:#b45309;">ERA ${b.era} • ${escapeHtml(b.source)}</div>
-                <div style="font-weight:700;margin-top:2px;">${escapeHtml(b.headline)}</div>
-              </div>
-            `,
-            )
-            .join('')
-        : `<div class="jh-news-entry">まだ号外ニュースはありません。</div>`;
+    const mysteryHtml =
+      remainingHidden > 0
+        ? `
+        <div class="jh-card" style="background:#e2e8f0;border-style:dashed;color:#475569;">
+          <div style="font-size:12px;font-weight:900;">${ICON.lock} さらに先のエリア（あと${remainingHidden}箇所）</div>
+          <div class="jh-item-desc" style="margin-top:3px;">今のお店を増やすと、次の新しい出店場所が見えてきます！</div>
+        </div>
+      `
+        : '';
 
     this.drawerBody.innerHTML = `
+      <div>
+        <div class="jh-section-title"><span>${ICON.map} 営業中のお店（${state.machines.length}台）</span></div>
+        <div class="jh-list-grid">${ownedCards}</div>
+      </div>
+      ${
+        nextSiteHtml
+          ? `<div><div class="jh-section-title"><span>${ICON.sparkle} 新しいお店を出す</span></div><div class="jh-list-grid">${nextSiteHtml}</div></div>`
+          : ''
+      }
+      ${mysteryHtml}
+    `;
+  }
+
+  private renderArchiveTab(state: GameState, globalMetrics: GlobalMetrics): void {
+    const selectedMachine = this.getSelectedMachine(state);
+    const machineMetrics = computeMachineMetrics(state, selectedMachine);
+    const selectedSite = SITE_MAP[selectedMachine.siteId];
+    const goalPct = Math.min(100, globalMetrics.grandGoalProgressRatio * 100).toFixed(2);
+
+    const summaryCardHtml =
+      state.era >= 2
+        ? `
       <div class="jh-card">
         <div class="jh-section-title" style="margin-top:0;">
-          <span>${ICON.trophy} 究極目標: 累計売上 ${formatYen(GRAND_GOAL_REVENUE, 0)}（宇宙販売帝国）</span>
+          <span>${ICON.trophy} 大目標：累計売上 ${formatYen(GRAND_GOAL_REVENUE, 0)}${state.era >= 5 ? '（宇宙の自販機帝国）' : ''}</span>
           <span class="jh-num" data-live="a-rev">${formatYen(state.stats.totalRevenue)} / ${formatYen(GRAND_GOAL_REVENUE, 0)}</span>
         </div>
         <div class="jh-era-meter" style="height:10px;background:#cbd5e1;">
@@ -2160,28 +2255,137 @@ export class GameUI {
             <div class="jh-stat-val jh-num" data-live="a-sold">${formatCount(state.stats.totalSold)} / ${formatCount(GRAND_GOAL_BOTTLES)}</div>
           </div>
           <div class="jh-stat-cell">
-            <div class="jh-stat-label">最高秒間売上</div>
+            <div class="jh-stat-label">最高スピード</div>
             <div class="jh-stat-val jh-num" data-live="a-peak">${formatRateYen(state.stats.peakRevenuePerSec)}</div>
           </div>
           <div class="jh-stat-cell">
-            <div class="jh-stat-label">営業経過時間</div>
+            <div class="jh-stat-label">プレイ時間</div>
             <div class="jh-stat-val jh-num" data-live="a-time">${formatDuration(state.stats.playTimeSec)}</div>
           </div>
         </div>
       </div>
-
-      <div>
-        <div class="jh-section-title"><span>${ICON.can} 所有自販機台帳（${state.machines.length}台稼働中）</span></div>
-        <div class="jh-list-grid">${ledgerHtml}</div>
+      `
+        : `
+      <div class="jh-card">
+        <div class="jh-section-title" style="margin-top:0;"><span>${ICON.trophy} これまでの営業記録</span></div>
+        <div class="jh-stat-strip jh-stat-strip--3">
+          <div class="jh-stat-cell">
+            <div class="jh-stat-label">売った本数</div>
+            <div class="jh-stat-val jh-num" data-live="a-sold">${formatCount(state.stats.totalSold)}</div>
+          </div>
+          <div class="jh-stat-cell">
+            <div class="jh-stat-label">これまでの売上</div>
+            <div class="jh-stat-val jh-num" data-live="a-rev">${formatYen(state.stats.totalRevenue)}</div>
+          </div>
+          <div class="jh-stat-cell">
+            <div class="jh-stat-label">プレイ時間</div>
+            <div class="jh-stat-val jh-num" data-live="a-time">${formatDuration(state.stats.playTimeSec)}</div>
+          </div>
+        </div>
       </div>
+      `;
 
+    const profileHtml = `
+      <div class="jh-card">
+        <div class="jh-section-title" style="margin-top:0;">
+          <span>${ICON.can} いま見ている自販機「${escapeHtml(selectedMachine.customName)}」</span>
+          <span class="jh-badge">${escapeHtml(CHASSIS_DEFS[selectedMachine.chassisTier].name)}</span>
+        </div>
+        <div class="jh-rename-row">
+          <input type="text" class="jh-input" data-role="rename-input" maxlength="20" value="${escapeHtml(selectedMachine.customName)}" aria-label="自販機の名前" />
+          <button type="button" class="jh-btn jh-btn--steel" style="min-height:38px;" data-action="save-rename">名前を変更</button>
+        </div>
+        <div class="jh-item-desc" style="margin-top:6px;">
+          場所: ${escapeHtml(selectedSite.name)} • 常連さん: <strong>${escapeHtml(selectedSite.regularNpc.name)}</strong>（${escapeHtml(selectedSite.regularNpc.role)}）「${escapeHtml(selectedSite.regularNpc.quotesByEra[state.era])}」
+        </div>
+        ${
+          machineMetrics.foundingLegendMultiplier > 1.01
+            ? `<div style="margin-top:6px;"><span class="jh-badge jh-badge--warn">初代1号機ボーナス：売上 ×${formatMultiplier(machineMetrics.foundingLegendMultiplier, 2)}</span></div>`
+            : ''
+        }
+      </div>
+    `;
+
+    const ledgerHtml =
+      state.machines.length >= 2
+        ? `
       <div>
-        <div class="jh-section-title"><span>${ICON.bottle} 飲料図鑑（${state.unlockedDrinkIds.length}/${DRINKS.length}種）</span></div>
+        <div class="jh-section-title"><span>${ICON.can} 持っている自販機（${state.machines.length}台）</span></div>
+        <div class="jh-list-grid">
+          ${state.machines
+            .map((m) => {
+              const site = SITE_MAP[m.siteId];
+              const isCurrent = m.id === state.selectedMachineId;
+              return `
+                <div class="jh-item-card ${isCurrent ? 'is-active-machine' : ''}">
+                  <div class="jh-item-head">
+                    <span class="jh-item-title">
+                      <span class="jh-site-dot" style="background:${site.signatureColor};border-color:#0f172a;"></span>
+                      <span>${escapeHtml(m.customName)}</span>
+                    </span>
+                    <span class="jh-badge">${escapeHtml(CHASSIS_DEFS[m.chassisTier].name)}</span>
+                  </div>
+                  <div class="jh-num" style="font-size:11.5px;font-weight:800;color:var(--jh-ink-soft);">
+                    ${escapeHtml(site.name)} • 販売 ${formatCount(m.lifetimeSold)} • 売上 ${formatYen(m.lifetimeRevenue)}
+                  </div>
+                  <div style="display:flex;justify-content:flex-end;">
+                    <button type="button" class="jh-btn jh-btn--cyan" style="min-height:38px;" data-action="select-machine" data-machine="${m.id}">
+                      ${ICON.door}<span>${isCurrent ? '表示中' : '見に行く'}</span>
+                    </button>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </div>
+      `
+        : '';
+
+    const encycHtml = DRINKS.map((d) => {
+      const unlocked = state.unlockedDrinkIds.includes(d.id);
+      const t = getTempLabel(d.temperature);
+      return `
+        <div class="jh-item-card ${unlocked ? '' : 'is-locked'}" style="${unlocked ? '' : 'opacity:0.72;background:#e2e8f0;'}">
+          <div style="display:flex;align-items:center;gap:8px;">
+            ${renderDrinkSvg(d.vessel, d.primaryColor, d.accentColor, d.temperature, !unlocked)}
+            <div style="min-width:0;">
+              <span class="jh-temp-pill ${unlocked ? t.cls : ''}" style="${unlocked ? '' : 'background:#475569;'}">${unlocked ? t.label : '未登場'}</span>
+              <div style="font-size:12px;font-weight:900;margin-top:2px;">${unlocked ? escapeHtml(d.name) : '???（ひみつ）'}</div>
+              <div class="jh-num" style="font-size:11px;font-weight:800;color:#b45309;">${unlocked ? formatYen(d.basePrice) : '開発待ち'}</div>
+            </div>
+          </div>
+          <div class="jh-item-desc">${unlocked ? escapeHtml(d.tagline) : 'お店を広げていくと新しく追加されます。'}</div>
+        </div>
+      `;
+    }).join('');
+
+    const seenBeats = NEWS_BEATS.filter((b) => state.seenNewsIds.includes(b.id)).reverse();
+    const newsHtml =
+      seenBeats.length > 0
+        ? seenBeats
+            .map(
+              (b) => `
+              <div class="jh-news-entry">
+                <div style="font-size:10.5px;font-weight:900;color:#b45309;">第${b.era}章 • ${escapeHtml(b.source)}</div>
+                <div style="font-weight:700;margin-top:2px;">${escapeHtml(b.headline)}</div>
+              </div>
+            `,
+            )
+            .join('')
+        : `<div class="jh-news-entry">まだニュースはありません。</div>`;
+
+    this.drawerBody.innerHTML = `
+      ${summaryCardHtml}
+      ${profileHtml}
+      ${ledgerHtml}
+      <div>
+        <div class="jh-section-title"><span>${ICON.bottle} ドリンク図鑑（${state.unlockedDrinkIds.length}/${DRINKS.length}種）</span></div>
         <div class="jh-encyc-grid">${encycHtml}</div>
       </div>
 
       <div>
-        <div class="jh-section-title"><span>${ICON.news} 時代の歩み・ニュース履歴</span></div>
+        <div class="jh-section-title"><span>${ICON.news} まちのニュース履歴</span></div>
         <div class="jh-news-list">${newsHtml}</div>
       </div>
     `;
@@ -2192,6 +2396,10 @@ export class GameUI {
     if (this.newsTimeoutId !== null) {
       window.clearTimeout(this.newsTimeoutId);
       this.newsTimeoutId = null;
+    }
+    if (this.unlockToastTimeoutId !== null) {
+      window.clearTimeout(this.unlockToastTimeoutId);
+      this.unlockToastTimeoutId = null;
     }
     this.calloutTimeouts.forEach((tid) => window.clearTimeout(tid));
     this.calloutTimeouts.clear();

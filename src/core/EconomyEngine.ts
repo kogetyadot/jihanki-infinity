@@ -401,12 +401,12 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
   // Recommend smartest next goal
   const candidates: NextGoalCandidate[] = [];
 
-  // Next unowned site
+  // Next unowned site (show once nearby or after early progress)
   const ownedSites = new Set(state.machines.map((m) => m.siteId));
   const nextSite = SITES.find((s) => !ownedSites.has(s.id));
-  if (nextSite) {
+  if (nextSite && isExpansionFeatureUnlocked(state)) {
     candidates.push({
-      label: `拠点展開: ${nextSite.name}`,
+      label: `${nextSite.order}台目「${nextSite.name}」を出店`,
       targetType: 'site',
       cost: nextSite.unlockCost,
     });
@@ -423,7 +423,7 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
       continue;
     }
     candidates.push({
-      label: `${upg.name} Lv.${lv + 1}`,
+      label: lv > 0 ? `${upg.name} (Lv.${lv + 1})` : upg.name,
       targetType: 'upgrade',
       cost: getGlobalUpgradeCost(upg.id, lv),
     });
@@ -437,7 +437,7 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
     const nextTier = CHASSIS_ORDER[currentChassisIdx + 1];
     if (nextTier && isChassisUnlockedInTech(state, nextTier)) {
       candidates.push({
-        label: `${selected.customName}: ${CHASSIS_DEFS[nextTier].name}`,
+        label: `本体を「${CHASSIS_DEFS[nextTier].name}」へ`,
         targetType: 'mod',
         cost: getChassisUpgradeCost(selected, nextTier),
       });
@@ -445,12 +445,20 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
     for (const mod of MACHINE_MODS) {
       if (!selected.mods[mod.id] && isModUnlocked(state, mod.id)) {
         candidates.push({
-          label: `${selected.customName}: ${mod.name}`,
+          label: mod.name,
           targetType: 'mod',
           cost: getModCost(selected, mod.id),
         });
       }
     }
+  }
+
+  if (candidates.length === 0 && nextSite) {
+    candidates.push({
+      label: `${nextSite.order}台目「${nextSite.name}」を出店`,
+      targetType: 'site',
+      cost: nextSite.unlockCost,
+    });
   }
 
   candidates.sort((a, b) => a.cost - b.cost);
@@ -475,7 +483,7 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
         feverMultiplier,
         eraProgressRatio,
         grandGoalProgressRatio,
-        nextGoalLabel: '目標達成: 累計売上 ¥1兆',
+        nextGoalLabel: '大目標：累計売上 ¥1兆を達成しよう',
         nextGoalTargetType: 'era',
         nextGoalCost: GRAND_GOAL_REVENUE,
         nextGoalAffordable: false,
@@ -489,7 +497,7 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
       feverMultiplier,
       eraProgressRatio,
       grandGoalProgressRatio,
-      nextGoalLabel: `無限次元フランチャイズ網 Lv.${loopLv + 1}`,
+      nextGoalLabel: `宇宙ぐるっと無限チェーン (Lv.${loopLv + 1})`,
       nextGoalTargetType: 'endless',
       nextGoalCost: loopCost,
       nextGoalAffordable: liquidCash >= loopCost,
@@ -507,4 +515,50 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
     nextGoalCost: chosen.cost,
     nextGoalAffordable: liquidCash >= chosen.cost,
   };
+}
+
+/**
+ * First-minute onboarding step:
+ * 1: Collect gleaming coins from coin hopper
+ * 2: Tap "補充する" to restock & taste speed bonus
+ * 3: Buy first upgrade in the "強化" menu
+ * 0: Done (or Era 2+ / >= 2 machines)
+ */
+export function getOnboardingStep(state: GameState): 0 | 1 | 2 | 3 {
+  if (state.era >= 2 || state.machines.length >= 2) return 0;
+  if (state.stats.totalManualCollects < 1) return 1;
+  if (state.stats.totalManualRestocks < 1) return 2;
+  const totalUpgrades =
+    Object.values(state.globalUpgrades).reduce((acc, lv) => acc + (lv || 0), 0) +
+    state.machines.reduce(
+      (acc, m) => acc + Object.values(m.mods).filter(Boolean).length + (m.chassisTier === 'retro' ? 0 : 1),
+      0,
+    );
+  if (totalUpgrades < 1) return 3;
+  return 0;
+}
+
+export function isFeverFeatureUnlocked(state: GameState): boolean {
+  if (state.feverRemainingSec > 0 || state.feverCharge >= 0.01) return true;
+  if (getOnboardingStep(state) > 0) return false;
+  return state.era >= 2 || state.machines.length >= 2 || state.stats.totalSold >= 18;
+}
+
+export function isExpansionFeatureUnlocked(state: GameState): boolean {
+  if (state.era >= 2 || state.machines.length >= 2) return true;
+  if (getOnboardingStep(state) > 0) return false;
+  const secondSite = SITES[1];
+  const uncollectedTotal = state.machines.reduce((sum, m) => sum + m.uncollectedCash, 0);
+  return (
+    state.stats.totalRevenue >= 1800 ||
+    (secondSite ? state.cash + uncollectedTotal >= secondSite.unlockCost * 0.45 : false)
+  );
+}
+
+export function isMultiMachineUiUnlocked(state: GameState): boolean {
+  return state.machines.length >= 2;
+}
+
+export function isDrinkSwapUnlocked(state: GameState): boolean {
+  return state.unlockedDrinkIds.length > 4 || state.era >= 2;
 }

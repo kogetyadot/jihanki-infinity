@@ -24,6 +24,14 @@ export function formatNumber(value: number, decimals = 2): string {
   return `${sign}${abs.toExponential(2)}`;
 }
 
+export function formatMultiplier(value: number, decimals = 1): string {
+  if (!Number.isFinite(value)) return '∞';
+  if (Math.abs(value) < 10000) {
+    return value.toFixed(decimals);
+  }
+  return formatNumber(value, decimals);
+}
+
 export function formatYen(value: number, decimals = 2): string {
   return `¥${formatNumber(value, decimals)}`;
 }

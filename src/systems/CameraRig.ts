@@ -116,13 +116,13 @@ export class CameraRig {
       targetZ = 0.05;
       targetFov = isPortrait ? 50 : 45;
     } else if (this.mode === 'door') {
-      baseYaw = 0.34;
+      baseYaw = isPortrait ? 0.24 : 0.34;
       basePitch = 0.14;
-      baseDist = isPortrait ? 4.55 : 4.05;
-      targetX = -0.10;
-      targetY = 1.08;
+      baseDist = isPortrait ? 5.35 : 4.15;
+      targetX = isPortrait ? -0.34 : -0.10;
+      targetY = isPortrait ? 1.12 : 1.08;
       targetZ = 0.1;
-      targetFov = isPortrait ? 50 : 43;
+      targetFov = isPortrait ? 52 : 43;
     } else if (this.mode === 'map') {
       baseYaw = 0.28 + (this.reducedMotion ? 0 : Math.sin(elapsed * 0.16) * 0.03);
       basePitch = 0.56;
@@ -135,11 +135,11 @@ export class CameraRig {
       // 'machine' active play
       baseYaw = 0.25;
       basePitch = 0.17;
-      baseDist = isPortrait ? 4.95 : 4.30;
+      baseDist = isPortrait ? 5.45 : 4.30;
       targetX = 0.04;
-      targetY = isPortrait ? 1.06 : 1.05;
+      targetY = isPortrait ? 1.24 : 1.05;
       targetZ = 0.05;
-      targetFov = isPortrait ? 50 : 44;
+      targetFov = isPortrait ? 51 : 44;
     }
 
     const finalYaw = baseYaw + this.orbitYaw;

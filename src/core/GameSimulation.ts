@@ -801,17 +801,21 @@ export class GameSimulation {
       case 'machine-early': {
         state.started = true;
         state.era = 1;
-        state.cash = 480;
-        state.feverCharge = 60;
-        state.globalUpgrades.speedLoader = 1;
+        state.cash = 420;
+        state.feverCharge = 0;
+        state.feverRemainingSec = 0;
         state.machines[0].mods.ledCanopy = true;
         state.machines[0].stock = 10;
-        state.machines[0].uncollectedCash = 520;
-        state.machines[0].lifetimeSold = 18;
-        state.machines[0].lifetimeRevenue = 2610;
-        state.stats.totalSold = 18;
-        state.stats.totalRevenue = 2610;
-        state.stats.playTimeSec = 28;
+        state.machines[0].uncollectedCash = 390;
+        state.machines[0].lifetimeSold = 8;
+        state.machines[0].lifetimeRevenue = 1200;
+        state.machines[0].manualCollects = 2;
+        state.machines[0].manualRestocks = 2;
+        state.stats.totalSold = 8;
+        state.stats.totalRevenue = 1200;
+        state.stats.totalManualCollects = 2;
+        state.stats.totalManualRestocks = 2;
+        state.stats.playTimeSec = 18;
         break;
       }
 

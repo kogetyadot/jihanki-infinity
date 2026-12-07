@@ -185,14 +185,14 @@ export class LivingWorld {
     }
 
     const initialMidgroundSlots: Array<{ x: number; z: number; yaw: number; phase: 'walk_in' | 'browse' }> = [
-      { x: -1.70, z: 1.15, yaw: Math.PI * 0.68, phase: 'walk_in' },
-      { x: 1.68, z: 0.45, yaw: -Math.PI * 0.62, phase: 'walk_in' },
-      { x: -0.75, z: 1.42, yaw: Math.PI * 0.92, phase: 'browse' },
-      { x: -2.20, z: 1.18, yaw: Math.PI * 0.55, phase: 'walk_in' },
-      { x: 1.92, z: 0.72, yaw: -Math.PI * 0.55, phase: 'walk_in' },
-      { x: -1.25, z: 1.24, yaw: Math.PI * 0.78, phase: 'walk_in' },
-      { x: 1.42, z: 0.96, yaw: -Math.PI * 0.82, phase: 'browse' },
-      { x: -2.60, z: 1.32, yaw: Math.PI * 0.50, phase: 'walk_in' },
+      { x: -1.95, z: 1.55, yaw: Math.PI * 0.68, phase: 'walk_in' },
+      { x: 1.55, z: 0.95, yaw: -Math.PI * 0.62, phase: 'walk_in' },
+      { x: 0.45, z: 1.62, yaw: Math.PI * 0.92, phase: 'browse' },
+      { x: -2.85, z: 1.38, yaw: Math.PI * 0.55, phase: 'walk_in' },
+      { x: 2.35, z: 1.35, yaw: -Math.PI * 0.55, phase: 'walk_in' },
+      { x: -0.95, z: 2.08, yaw: Math.PI * 0.78, phase: 'walk_in' },
+      { x: 1.25, z: 1.95, yaw: -Math.PI * 0.82, phase: 'browse' },
+      { x: -2.25, z: 2.25, yaw: Math.PI * 0.50, phase: 'walk_in' },
     ];
 
     for (let i = 0; i < MAX_ACTORS; i += 1) {
@@ -529,10 +529,6 @@ export class LivingWorld {
       this.kenjiWasActive = false;
     }
 
-    let actorCount = 0;
-    let limbCount = 0;
-    let propCount = 0;
-
     for (let i = 0; i < MAX_ACTORS; i += 1) {
       const a = this.actors[i];
       if (a.isKenji) {
@@ -543,9 +539,9 @@ export class LivingWorld {
       if (!a.active) continue;
 
       if (a.isKenji) {
-        // Position Kenji cleanly at (-1.35, 0.85) initially when active, then jog between crates & machine
-        const kenjiZ = params.machine.doorOpen ? 1.22 : 0.85;
-        const kenjiStopX = params.machine.doorOpen ? -1.48 : -1.35;
+        // Position Kenji cleanly clear of the open door swing when active, then jog between crates & machine
+        const kenjiZ = params.machine.doorOpen ? 1.38 : 0.92;
+        const kenjiStopX = params.machine.doorOpen ? -1.82 : -1.42;
         if (!this.kenjiWasActive || (clampedDt === 0 && elapsed === 0)) {
           a.x = kenjiStopX;
           a.z = kenjiZ;
@@ -569,8 +565,8 @@ export class LivingWorld {
       } else {
         // Customer AI state machine
         const speedMult = feverActive ? 1.45 : 1.0;
-        if (params.machine.doorOpen && a.targetZ < 1.72 && a.phase === 'walk_in') {
-          a.targetZ = 1.78;
+        if (params.machine.doorOpen && a.targetZ < 1.88 && a.phase === 'walk_in') {
+          a.targetZ = 1.92;
         }
         if (a.phase === 'walk_in') {
           const dx = a.targetX - a.x;
@@ -588,8 +584,8 @@ export class LivingWorld {
             a.walkCycle += clampedDt * a.speed * speedMult * 7.5;
           }
         } else if (a.phase === 'browse') {
-          if (params.machine.doorOpen && a.z < 1.72) {
-            a.z = Math.min(1.78, a.z + 1.4 * clampedDt);
+          if (params.machine.doorOpen && a.z < 1.88) {
+            a.z = Math.min(1.92, a.z + 1.4 * clampedDt);
           }
           a.timer -= clampedDt * speedMult;
           a.yaw = Math.PI + Math.sin(elapsed * 2 + i) * 0.12;
@@ -629,6 +625,54 @@ export class LivingWorld {
           }
         }
       }
+    }
+
+    // Enforce open-door swing clearance & pairwise separation even at dt === 0
+    const enforceDoorClearance = (a: PedestrianAgent) => {
+      if (!params.machine.doorOpen) return;
+      if (a.isKenji) {
+        a.x = Math.min(a.x, -1.80);
+        a.z = Math.max(a.z, 1.38);
+      } else if (a.x >= -1.78 && a.x <= 0.28 && a.z < 1.92) {
+        a.z = 1.92;
+      }
+    };
+
+    for (let pass = 0; pass < 2; pass += 1) {
+      for (let i = 0; i < MAX_ACTORS; i += 1) {
+        const a = this.actors[i];
+        if (!a.active) continue;
+        enforceDoorClearance(a);
+        for (let j = i + 1; j < MAX_ACTORS; j += 1) {
+          const b = this.actors[j];
+          if (!b.active) continue;
+          const dx = b.x - a.x;
+          const dz = b.z - a.z;
+          const dist = Math.hypot(dx, dz);
+          const minSep = 0.72;
+          if (dist < minSep) {
+            const nx = dist > 0.001 ? dx / dist : i % 2 === 0 ? 1 : -1;
+            const nz = dist > 0.001 ? dz / dist : 0;
+            const push = (minSep - dist) * 0.5;
+            a.x -= nx * push;
+            a.z -= nz * push;
+            b.x += nx * push;
+            b.z += nz * push;
+          }
+        }
+        enforceDoorClearance(a);
+        a.x = THREE.MathUtils.clamp(a.x, walkway.minX, walkway.maxX);
+        a.z = Math.max(0.75, a.z);
+      }
+    }
+
+    let actorCount = 0;
+    let limbCount = 0;
+    let propCount = 0;
+
+    for (let i = 0; i < MAX_ACTORS; i += 1) {
+      const a = this.actors[i];
+      if (!a.active) continue;
 
       const hopY =
         a.phase === 'happy'

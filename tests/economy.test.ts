@@ -14,8 +14,13 @@ import {
   getGlobalUpgradeCost,
   getManualRestockBatch,
   getModCost,
+  getOnboardingStep,
   isChassisUnlockedInTech,
+  isDrinkSwapUnlocked,
+  isExpansionFeatureUnlocked,
+  isFeverFeatureUnlocked,
   isModUnlocked,
+  isMultiMachineUiUnlocked,
 } from '../src/core/EconomyEngine';
 import { GamePresetId, GameSimulation } from '../src/core/GameSimulation';
 import {
@@ -472,5 +477,46 @@ describe('Jihanki Infinity Economy & Simulation', () => {
     }
     expect(totalSoldEventsOnNexus).toBeGreaterThanOrEqual(1);
     expect(totalSoldEventsOnNexus).toBeLessThanOrEqual(5);
+  });
+
+  it('8. Guides players through Steps 1->2->3->0 and unlocks Fever/Expansion/MultiMachine/DrinkSwap progressively', () => {
+    const sim = new GameSimulation(undefined, 101);
+    sim.startGame();
+    const state = sim.getState();
+
+    // Fresh start: Step 1 (collect coins), no clutter unlocked yet
+    expect(state.cash).toBe(440);
+    expect(state.machines[0].uncollectedCash).toBe(150);
+    expect(getOnboardingStep(state)).toBe(1);
+    expect(isFeverFeatureUnlocked(state)).toBe(false);
+    expect(isExpansionFeatureUnlocked(state)).toBe(false);
+    expect(isMultiMachineUiUnlocked(state)).toBe(false);
+    expect(isDrinkSwapUnlocked(state)).toBe(false);
+
+    // Step 1 -> Step 2 after manual collect
+    expect(sim.collectMachine('m_alley').ok).toBe(true);
+    expect(getOnboardingStep(state)).toBe(2);
+
+    // Step 2 -> Step 3 after manual restock
+    expect(sim.restockMachine('m_alley').ok).toBe(true);
+    expect(getOnboardingStep(state)).toBe(3);
+
+    // Step 3 -> Completed (0) after purchasing first upgrade
+    expect(sim.buyGlobalUpgrade('speedLoader').ok).toBe(true);
+    expect(getOnboardingStep(state)).toBe(0);
+
+    // Fever unlocks after 18 bottles sold
+    state.stats.totalSold = 18;
+    expect(isFeverFeatureUnlocked(state)).toBe(true);
+
+    // Expansion unlocks as player approaches 2nd site (¥1,800 revenue/liquid milestone)
+    state.stats.totalRevenue = 1800;
+    expect(isExpansionFeatureUnlocked(state)).toBe(true);
+
+    // Multi-machine UI and drink swap unlock when 2nd site opens
+    state.cash = 5000;
+    expect(sim.unlockSite('station').ok).toBe(true);
+    expect(isMultiMachineUiUnlocked(state)).toBe(true);
+    expect(isDrinkSwapUnlocked(state)).toBe(true);
   });
 });

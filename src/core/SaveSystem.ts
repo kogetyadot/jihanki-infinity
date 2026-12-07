@@ -89,11 +89,13 @@ export function createMachineState(
 
 export function createInitialGameState(): GameState {
   const machine1 = createMachineState('alley', 1, 0, 1);
+  machine1.stock = 12;
+  machine1.uncollectedCash = 150;
   return {
     version: CURRENT_SAVE_VERSION,
     started: false,
     era: 1,
-    cash: 350,
+    cash: 440,
     feverCharge: 0,
     feverRemainingSec: 0,
     machines: [machine1],
