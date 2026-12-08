@@ -742,6 +742,16 @@ export class VendingMachineRig {
         { geo: new THREE.BoxGeometry(0.024, 0.44, 0.024), pos: [0.146, 0.01, -0.156] },
         { geo: new THREE.BoxGeometry(0.024, 0.44, 0.024), pos: [-0.146, 0.01, 0.156] },
         { geo: new THREE.BoxGeometry(0.024, 0.44, 0.024), pos: [0.146, 0.01, 0.156] },
+        // Sturdy metallic side mounting brackets & flange anchoring cleanly into cabinet right wall
+        { geo: new THREE.BoxGeometry(0.17, 0.046, 0.24), pos: [-0.17, 0.21, 0] },
+        { geo: new THREE.BoxGeometry(0.17, 0.046, 0.24), pos: [-0.17, -0.20, 0] },
+        { geo: new THREE.BoxGeometry(0.026, 0.48, 0.28), pos: [-0.155, 0.005, 0] },
+        { geo: new THREE.BoxGeometry(0.15, 0.032, 0.16), pos: [-0.135, -0.275, 0], rot: [0, 0, 0.56] },
+        // Vertical dark-steel support pedestal leg reaching solidly down to y = 0 (local y = -0.44)
+        { geo: new THREE.BoxGeometry(0.11, 0.21, 0.13), pos: [0.02, -0.325, 0] },
+        // Stepped ankle collar + heavy ground foot plate resting flush at y = 0
+        { geo: new THREE.BoxGeometry(0.17, 0.022, 0.19), pos: [0.02, -0.406, 0] },
+        { geo: new THREE.BoxGeometry(0.26, 0.026, 0.28), pos: [0.02, -0.427, 0] },
       ]),
     );
     const hopperCageMesh = new THREE.Mesh(hopperCageGeo, materials.interiorDark);
@@ -837,6 +847,14 @@ export class VendingMachineRig {
         { geo: new THREE.BoxGeometry(0.07, 1.75, 0.34), pos: [-0.66, 1.24, 0.08], rot: [-0.08, 0, 0] },
         { geo: new THREE.BoxGeometry(0.07, 1.75, 0.34), pos: [0.66, 1.24, 0.08], rot: [-0.08, 0, 0] },
         { geo: new THREE.BoxGeometry(1.36, 0.14, 0.92), pos: [0, 2.24, 0.02], rot: [0.09, 0, 0] },
+        // Sculpted stepped rooftop emitter pedestal anchoring holo ring solidly to cowl
+        { geo: new THREE.CylinderGeometry(0.28, 0.34, 0.06, 12), pos: [0, 2.31, 0.02] },
+        { geo: new THREE.CylinderGeometry(0.18, 0.24, 0.06, 12), pos: [0, 2.36, 0.02] },
+        // 4 angled dark-metallic emitter pylons cradling the holo ring
+        { geo: new THREE.BoxGeometry(0.045, 0.14, 0.06), pos: [-0.36, 2.34, 0.02], rot: [0, 0, -0.45] },
+        { geo: new THREE.BoxGeometry(0.045, 0.14, 0.06), pos: [0.36, 2.34, 0.02], rot: [0, 0, 0.45] },
+        { geo: new THREE.BoxGeometry(0.06, 0.14, 0.045), pos: [0, 2.34, -0.34], rot: [0.45, 0, 0] },
+        { geo: new THREE.BoxGeometry(0.06, 0.14, 0.045), pos: [0, 2.34, 0.38], rot: [-0.45, 0, 0] },
       ]),
     );
     const cyberBodyMesh = new THREE.Mesh(cyberBodyGeo, materials.bodyCyber);
@@ -847,17 +865,56 @@ export class VendingMachineRig {
       mergeStaticParts([
         { geo: new THREE.BoxGeometry(0.025, 1.66, 0.035), pos: [-0.68, 1.24, 0.25], rot: [-0.08, 0, 0] },
         { geo: new THREE.BoxGeometry(0.025, 1.66, 0.035), pos: [0.68, 1.24, 0.25], rot: [-0.08, 0, 0] },
+        // Glowing central emitter lens seated inside rooftop stepped pedestal
+        { geo: new THREE.CylinderGeometry(0.13, 0.15, 0.035, 14), pos: [0, 2.395, 0.02] },
       ]),
     );
     cyberExtra.add(new THREE.Mesh(cyberNeonGeo, materials.emissiveCyan));
 
-    const holoRingGeo = trackGeo(new THREE.TorusGeometry(0.46, 0.022, 10, 28));
-    holoRingGeo.rotateX(Math.PI * 0.5);
+    const holoRingGeo = trackGeo(
+      mergeStaticParts([
+        { geo: new THREE.TorusGeometry(0.46, 0.024, 10, 28), rot: [Math.PI * 0.5, 0, 0] },
+        { geo: new THREE.TorusGeometry(0.32, 0.014, 8, 24), pos: [0, -0.02, 0], rot: [Math.PI * 0.5, 0, 0] },
+      ]),
+    );
     this.cyberHoloRing = new THREE.Mesh(holoRingGeo, materials.emissiveCyan);
     this.cyberHoloRing.position.set(0, 2.42, 0.02);
     cyberExtra.add(this.cyberHoloRing);
 
     const cosmicExtra = new THREE.Group();
+    // Solid dark-metallic dorsal mounting spine & rooftop stepped emitter base (0 floating parts!)
+    const cosmicMountGeo = trackGeo(
+      mergeStaticParts([
+        // Rear dorsal spine pylon anchoring cosmicHaloA/B hub (z=-0.64) into cabinet back (z=-0.41)
+        { geo: new THREE.BoxGeometry(0.18, 0.22, 0.30), pos: [0, 1.48, -0.52] },
+        { geo: new THREE.CylinderGeometry(0.13, 0.15, 0.12, 12), pos: [0, 1.48, -0.64], rot: [Math.PI * 0.5, 0, 0] },
+        // Upper & lower diagonal truss struts bracing rear halo hub to cabinet back
+        { geo: new THREE.BoxGeometry(0.075, 0.48, 0.075), pos: [0, 1.72, -0.51], rot: [-0.46, 0, 0] },
+        { geo: new THREE.BoxGeometry(0.075, 0.48, 0.075), pos: [0, 1.24, -0.51], rot: [0.46, 0, 0] },
+        // Rooftop sculpted stepped emitter plinth anchoring cosmicCoreOrb into roof (y=2.16..2.38)
+        { geo: new THREE.CylinderGeometry(0.34, 0.42, 0.075, 8), pos: [0, 2.20, 0.02] },
+        { geo: new THREE.CylinderGeometry(0.22, 0.28, 0.075, 8), pos: [0, 2.27, 0.02] },
+        // 4 angled containment pylons rising around the rooftop emitter dish
+        { geo: new THREE.BoxGeometry(0.042, 0.18, 0.055), pos: [-0.21, 2.33, 0.02], rot: [0, 0, -0.35] },
+        { geo: new THREE.BoxGeometry(0.042, 0.18, 0.055), pos: [0.21, 2.33, 0.02], rot: [0, 0, 0.35] },
+        { geo: new THREE.BoxGeometry(0.055, 0.18, 0.042), pos: [0, 2.33, -0.19], rot: [0.35, 0, 0] },
+        { geo: new THREE.BoxGeometry(0.055, 0.18, 0.042), pos: [0, 2.33, 0.23], rot: [-0.35, 0, 0] },
+      ]),
+    );
+    const cosmicMountMesh = new THREE.Mesh(cosmicMountGeo, materials.interiorDark);
+    cosmicMountMesh.name = 'cosmicStructuralMounts';
+    cosmicMountMesh.castShadow = true;
+    cosmicExtra.add(cosmicMountMesh);
+
+    // Glowing core emitter dish seated inside the rooftop stepped pedestal & rear hub
+    const cosmicEmitterGlowGeo = trackGeo(
+      mergeStaticParts([
+        { geo: new THREE.CylinderGeometry(0.15, 0.18, 0.04, 12), pos: [0, 2.315, 0.02] },
+        { geo: new THREE.CylinderGeometry(0.09, 0.09, 0.06, 12), pos: [0, 1.48, -0.68], rot: [Math.PI * 0.5, 0, 0] },
+      ]),
+    );
+    cosmicExtra.add(new THREE.Mesh(cosmicEmitterGlowGeo, materials.emissiveViolet));
+
     const haloAGeo = trackGeo(new THREE.TorusGeometry(1.18, 0.028, 10, 44));
     const haloA = new THREE.Mesh(haloAGeo, materials.goldAccent);
     this.cosmicHaloA.position.set(0, 1.48, -0.64);
@@ -899,13 +956,17 @@ export class VendingMachineRig {
     // =========================================================================
     // 8 PHYSICAL TOGGLEABLE 3D MODS (zero overlap even when all active on Era 5!)
     // =========================================================================
-    // 1. ledCanopy (front marquee; shifts to electric cyan/violet in Era >= 4 or cyber/cosmic)
+    // 1. ledCanopy (front marquee; anchored solidly onto cabinet roof via twin rear brackets)
     const ledCanopy = new THREE.Group();
-    this.canopyBoxMesh = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(1.3, 0.16, 0.3)),
-      materials.trimChrome,
+    const canopyHousingGeo = trackGeo(
+      mergeStaticParts([
+        { geo: new THREE.BoxGeometry(1.3, 0.16, 0.3), pos: [0, 2.27, 0.34] },
+        // Twin rooftop anchor brackets securing marquee cleanly into cabinet top (y=2.14..2.22)
+        { geo: new THREE.BoxGeometry(0.08, 0.12, 0.24), pos: [-0.46, 2.18, 0.20] },
+        { geo: new THREE.BoxGeometry(0.08, 0.12, 0.24), pos: [0.46, 2.18, 0.20] },
+      ]),
     );
-    this.canopyBoxMesh.position.set(0, 2.27, 0.34);
+    this.canopyBoxMesh = new THREE.Mesh(canopyHousingGeo, materials.trimChrome);
 
     const bulbLGeo = remapGeometryUv(
       new THREE.CylinderGeometry(0.032, 0.045, 0.055, 10),
@@ -931,12 +992,15 @@ export class VendingMachineRig {
     this.canopySignMesh = new THREE.Mesh(canopySignGeo, materials.canopyMat);
     ledCanopy.add(this.canopyBoxMesh, this.canopySignMesh);
 
-    // 2. sideSignboard (left rear edge, clear of front door arc)
+    // 2. sideSignboard (left rear edge, clear of front door arc, bolted via wall flanges)
     const sideSignboard = new THREE.Group();
     const signFrameGeo = trackGeo(
       mergeStaticParts([
-        { geo: new THREE.BoxGeometry(0.18, 0.035, 0.04), pos: [-0.7, 1.22, -0.14] },
-        { geo: new THREE.BoxGeometry(0.18, 0.035, 0.04), pos: [-0.7, 1.88, -0.14] },
+        { geo: new THREE.BoxGeometry(0.20, 0.042, 0.048), pos: [-0.70, 1.22, -0.14] },
+        { geo: new THREE.BoxGeometry(0.20, 0.042, 0.048), pos: [-0.70, 1.88, -0.14] },
+        // Wall mounting flange plates anchored into left cabinet side (x = -0.615)
+        { geo: new THREE.BoxGeometry(0.03, 0.14, 0.12), pos: [-0.615, 1.22, -0.14] },
+        { geo: new THREE.BoxGeometry(0.03, 0.14, 0.12), pos: [-0.615, 1.88, -0.14] },
         { geo: new THREE.BoxGeometry(0.06, 0.84, 0.24), pos: [-0.8, 1.55, -0.14] },
       ]),
     );
@@ -985,7 +1049,7 @@ export class VendingMachineRig {
     );
     this.doorPivot.add(dualChute);
 
-    // 5. coolingUnit (rear-right side at y = 1.48, z = -0.26, completely clear of coinHopperBox!)
+    // 5. coolingUnit (rear-right side at y = 1.48, z = -0.26, solidly bracketed to cabinet!)
     const coolingUnit = new THREE.Group();
     coolingUnit.position.set(0.78, 1.48, -0.26);
     this.coolingBoxMesh = new THREE.Mesh(
@@ -1001,7 +1065,19 @@ export class VendingMachineRig {
           pos: [0.15, 0.02, 0],
           rot: [0, 0, Math.PI * 0.5],
         },
-        { geo: new THREE.CylinderGeometry(0.022, 0.022, 0.54, 8), pos: [-0.14, -0.28, -0.04] },
+        // Sturdy dark-steel wall mounting brackets & diagonal lower support struts into cabinet
+        { geo: new THREE.BoxGeometry(0.16, 0.045, 0.30), pos: [-0.17, 0.22, 0] },
+        { geo: new THREE.BoxGeometry(0.16, 0.045, 0.30), pos: [-0.17, -0.22, 0] },
+        { geo: new THREE.BoxGeometry(0.032, 0.56, 0.32), pos: [-0.165, 0, 0] },
+        { geo: new THREE.BoxGeometry(0.20, 0.035, 0.05), pos: [-0.10, -0.32, -0.10], rot: [0, 0, 0.62] },
+        { geo: new THREE.BoxGeometry(0.20, 0.035, 0.05), pos: [-0.10, -0.32, 0.10], rot: [0, 0, 0.62] },
+        // Refrigerant conduit entering cabinet wall cleanly
+        { geo: new THREE.CylinderGeometry(0.022, 0.022, 0.32, 8), pos: [-0.14, -0.36, -0.04] },
+        {
+          geo: new THREE.CylinderGeometry(0.022, 0.022, 0.14, 8),
+          pos: [-0.18, -0.50, -0.04],
+          rot: [0, 0, Math.PI * 0.5],
+        },
       ]),
     );
     const acHardwareMesh = new THREE.Mesh(acHardwareGeo, materials.interiorDark);
@@ -1034,15 +1110,16 @@ export class VendingMachineRig {
       this.coolingCryoFins,
     );
 
-    // 6. dronePad (rear cantilevered roof bracket at z = -0.26, y = 2.26, clear of ledCanopy & quantumCore)
+    // 6. dronePad (rear roof helipad with deep twin support pylons reaching solidly into roof)
     const dronePad = new THREE.Group();
     dronePad.position.set(0, 2.26, -0.26);
     const padDeckGeo = trackGeo(
       mergeStaticParts([
         { geo: new THREE.BoxGeometry(0.84, 0.04, 0.34), pos: [0, 0, 0] },
-        // Rear cantilevered support brackets anchoring down to topRoof (y = 2.18)
-        { geo: new THREE.BoxGeometry(0.06, 0.08, 0.08), pos: [-0.3, -0.05, 0.02] },
-        { geo: new THREE.BoxGeometry(0.06, 0.08, 0.08), pos: [0.3, -0.05, 0.02] },
+        // Deep twin support pylons + center spine anchoring solidly into roof on every chassis tier
+        { geo: new THREE.BoxGeometry(0.075, 0.22, 0.10), pos: [-0.3, -0.11, 0.02] },
+        { geo: new THREE.BoxGeometry(0.075, 0.22, 0.10), pos: [0.3, -0.11, 0.02] },
+        { geo: new THREE.BoxGeometry(0.68, 0.05, 0.14), pos: [0, -0.10, 0.02] },
       ]),
     );
     const padSurfaceParts: MergePart[] = [
@@ -1075,24 +1152,37 @@ export class VendingMachineRig {
       new THREE.Mesh(padSurfaceGeo, materials.facadeAtlasMat),
     );
 
-    // 7. quantumCore (dorsal reactor mast + orbiting gyroscopes at y = 2.48, z = 0.02)
+    // 7. quantumCore (dorsal reactor with sculpted stepped base + 4 anchor buttresses + orbiting gyros)
     const quantumCore = new THREE.Group();
     quantumCore.position.set(0, 2.48, 0.02);
-    const mast = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.055, 0.08, 0.32, 10)),
-      materials.trimChrome,
+    const quantumBaseGeo = trackGeo(
+      mergeStaticParts([
+        // Stepped flanged plinth anchored cleanly into roof (y = -0.34..-0.24 local = 2.14..2.24 world)
+        { geo: new THREE.CylinderGeometry(0.24, 0.30, 0.07, 10), pos: [0, -0.30, 0] },
+        { geo: new THREE.CylinderGeometry(0.14, 0.19, 0.07, 10), pos: [0, -0.23, 0] },
+        // Central reactor mast
+        { geo: new THREE.CylinderGeometry(0.055, 0.085, 0.24, 10), pos: [0, -0.14, 0] },
+        // 4 angled dark-metallic support buttresses cradling the emitter collar
+        { geo: new THREE.BoxGeometry(0.035, 0.18, 0.045), pos: [-0.14, -0.21, 0], rot: [0, 0, -0.42] },
+        { geo: new THREE.BoxGeometry(0.035, 0.18, 0.045), pos: [0.14, -0.21, 0], rot: [0, 0, 0.42] },
+        { geo: new THREE.BoxGeometry(0.045, 0.18, 0.035), pos: [0, -0.21, -0.14], rot: [0.42, 0, 0] },
+        { geo: new THREE.BoxGeometry(0.045, 0.18, 0.035), pos: [0, -0.21, 0.14], rot: [-0.42, 0, 0] },
+      ]),
     );
-    mast.position.y = -0.16;
-    const qCoreSphere = new THREE.Mesh(
-      trackGeo(new THREE.IcosahedronGeometry(0.095, 0)),
-      materials.emissiveViolet,
+    const mast = new THREE.Mesh(quantumBaseGeo, materials.interiorDark);
+    const qCoreEmitterGeo = trackGeo(
+      mergeStaticParts([
+        { geo: new THREE.IcosahedronGeometry(0.095, 0), pos: [0, 0, 0] },
+        { geo: new THREE.CylinderGeometry(0.09, 0.11, 0.035, 12), pos: [0, -0.12, 0] },
+      ]),
     );
+    const qCoreSphere = new THREE.Mesh(qCoreEmitterGeo, materials.emissiveViolet);
     const gyroA = new THREE.Mesh(
-      trackGeo(new THREE.TorusGeometry(0.165, 0.013, 8, 22)),
+      trackGeo(new THREE.TorusGeometry(0.165, 0.015, 8, 22)),
       materials.emissiveCyan,
     );
     const gyroB = new THREE.Mesh(
-      trackGeo(new THREE.TorusGeometry(0.205, 0.013, 8, 22)),
+      trackGeo(new THREE.TorusGeometry(0.205, 0.015, 8, 22)),
       materials.goldAccent,
     );
     this.quantumGyroOuter.add(gyroA);

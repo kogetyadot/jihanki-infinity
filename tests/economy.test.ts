@@ -519,4 +519,84 @@ describe('Jihanki Infinity Economy & Simulation', () => {
     expect(isMultiMachineUiUnlocked(state)).toBe(true);
     expect(isDrinkSwapUnlocked(state)).toBe(true);
   });
+
+  it('9. Reports feverBoostPotentialMultiplier >= 3 when inactive and applies 1.5x Super Fever combo with MasterTune', () => {
+    const sim = new GameSimulation(undefined, 321);
+    sim.startGame();
+
+    // Inactive Fever: feverMultiplier is 1, but potential multiplier is >= 3
+    expect(sim.getState().feverRemainingSec).toBe(0);
+    expect(sim.getState().superFeverActive).toBe(false);
+    const inactiveGm = sim.getGlobalMetrics();
+    expect(inactiveGm.feverMultiplier).toBe(1);
+    expect(inactiveGm.feverBoostPotentialMultiplier).toBeGreaterThanOrEqual(3);
+    expect(inactiveGm.superFeverActive).toBe(false);
+
+    // Activate normal Fever (no MasterTune active)
+    const m1 = sim.getSelectedMachine();
+    m1.masterTuneRemaining = 0;
+    const baseRevPerSec = sim.getGlobalMetrics().totalRevenuePerSec;
+    for (let i = 0; i < 5; i++) {
+      sim.pumpFever();
+    }
+    expect(sim.getState().feverRemainingSec).toBeGreaterThan(0);
+    expect(sim.getState().superFeverActive).toBe(false);
+    const normalFeverGm = sim.getGlobalMetrics();
+    expect(normalFeverGm.feverMultiplier).toBeCloseTo(inactiveGm.feverBoostPotentialMultiplier, 6);
+    expect(normalFeverGm.superFeverActive).toBe(false);
+    expect(normalFeverGm.totalRevenuePerSec).toBeCloseTo(
+      baseRevPerSec * normalFeverGm.feverMultiplier,
+      4,
+    );
+
+    // Expire Fever, grant MasterTune via manual restock, then ignite Fever -> Super Fever!
+    sim.update(60);
+    expect(sim.getState().feverRemainingSec).toBe(0);
+    expect(sim.getState().superFeverActive).toBe(false);
+
+    sim.getState().cash = 10000;
+    m1.stock = Math.max(0, m1.maxStock - 4);
+    expect(sim.restockMachine(m1.id).ok).toBe(true);
+    expect(m1.masterTuneRemaining).toBe(60);
+
+    const tunedBaseRevPerSec = sim.getGlobalMetrics().totalRevenuePerSec;
+    sim.drainEvents();
+    for (let i = 0; i < 5; i++) {
+      sim.pumpFever();
+    }
+    const events = sim.drainEvents();
+    const feverEvt = events.find((e) => e.type === 'fever_started');
+    expect(feverEvt).toBeDefined();
+    if (feverEvt && feverEvt.type === 'fever_started') {
+      expect(feverEvt.superFever).toBe(true);
+      expect(feverEvt.multiplier).toBeCloseTo(inactiveGm.feverBoostPotentialMultiplier * 1.5, 6);
+    }
+
+    const superGm = sim.getGlobalMetrics();
+    expect(sim.getState().superFeverActive).toBe(true);
+    expect(superGm.superFeverActive).toBe(true);
+    expect(superGm.feverMultiplier).toBeCloseTo(inactiveGm.feverBoostPotentialMultiplier * 1.5, 6);
+    expect(superGm.totalRevenuePerSec).toBeCloseTo(
+      tunedBaseRevPerSec * superGm.feverMultiplier,
+      4,
+    );
+
+    // Verify Super Fever resets when Fever expires
+    sim.update(60);
+    expect(sim.getState().feverRemainingSec).toBe(0);
+    expect(sim.getState().superFeverActive).toBe(false);
+    expect(sim.getGlobalMetrics().superFeverActive).toBe(false);
+
+    // Verify presets invariants
+    const m1RetroSim = new GameSimulation(undefined, 42);
+    m1RetroSim.applyPresetState('machine1-retrofitted');
+    expect(m1RetroSim.getState().feverCharge).toBe(100);
+    expect(m1RetroSim.getState().feverRemainingSec).toBe(0);
+    expect(m1RetroSim.getGlobalMetrics().feverBoostPotentialMultiplier).toBeGreaterThanOrEqual(3);
+
+    const doorSim = new GameSimulation(undefined, 42);
+    doorSim.applyPresetState('door-open-restock');
+    const doorMachine = doorSim.getSelectedMachine();
+    expect(doorMachine.stock).toBeGreaterThanOrEqual(Math.ceil(doorMachine.maxStock * 0.6));
+  });
 });

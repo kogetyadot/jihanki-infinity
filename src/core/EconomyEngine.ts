@@ -92,12 +92,26 @@ export function getManualRestockBatch(state: GameState, machine: VendingMachineS
   return Math.max(4, batch);
 }
 
+export const SUPER_FEVER_BONUS_MULTIPLIER = 1.5;
+
 export function getFeverMultiplier(state: GameState): number {
   const chill = state.globalUpgrades.chillEngineering || 0;
   const hyper = state.globalUpgrades.hyperFeverCore || 0;
   const base = 3.0 + 1.5 * chill;
   if (hyper <= 0) return base;
   return (base + hyper) * Math.pow(2.4, hyper);
+}
+
+/**
+ * Total active Fever multiplier:
+ * - 1.0 when Fever is inactive (feverRemainingSec <= 0)
+ * - getFeverMultiplier(state) during normal Fever
+ * - getFeverMultiplier(state) * 1.5 during Super Fever (MasterTune + Fever combo)
+ */
+export function getActiveFeverMultiplier(state: GameState): number {
+  if (state.feverRemainingSec <= 0) return 1.0;
+  const base = getFeverMultiplier(state);
+  return state.superFeverActive ? base * SUPER_FEVER_BONUS_MULTIPLIER : base;
 }
 
 export function getFeverDurationSec(state: GameState): number {
@@ -245,7 +259,7 @@ export function computeMachineMetrics(
     machine.masterTuneRemaining > 0 ? getMasterTuneMultiplier(state) : 1.0;
 
   const feverMult =
-    !options?.ignoreFever && state.feverRemainingSec > 0 ? getFeverMultiplier(state) : 1.0;
+    !options?.ignoreFever && state.feverRemainingSec > 0 ? getActiveFeverMultiplier(state) : 1.0;
 
   const salesPerSec =
     site.baseDemandPerSec *
@@ -351,7 +365,9 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
     totalSalesPerSec += m.effectiveSalesPerSec;
   }
 
-  const feverMultiplier = state.feverRemainingSec > 0 ? getFeverMultiplier(state) : 1.0;
+  const feverBoostPotentialMultiplier = getFeverMultiplier(state);
+  const superFeverActive = state.feverRemainingSec > 0 && Boolean(state.superFeverActive);
+  const feverMultiplier = getActiveFeverMultiplier(state);
 
   let eraProgressRatio = 1;
   switch (state.era) {
@@ -481,6 +497,8 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
         totalRevenuePerSec,
         totalSalesPerSec,
         feverMultiplier,
+        feverBoostPotentialMultiplier,
+        superFeverActive,
         eraProgressRatio,
         grandGoalProgressRatio,
         nextGoalLabel: '大目標：累計売上 ¥1兆を達成しよう',
@@ -495,6 +513,8 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
       totalRevenuePerSec,
       totalSalesPerSec,
       feverMultiplier,
+      feverBoostPotentialMultiplier,
+      superFeverActive,
       eraProgressRatio,
       grandGoalProgressRatio,
       nextGoalLabel: `宇宙ぐるっと無限チェーン (Lv.${loopLv + 1})`,
@@ -508,6 +528,8 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
     totalRevenuePerSec,
     totalSalesPerSec,
     feverMultiplier,
+    feverBoostPotentialMultiplier,
+    superFeverActive,
     eraProgressRatio,
     grandGoalProgressRatio,
     nextGoalLabel: chosen.label,

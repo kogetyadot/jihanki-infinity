@@ -215,6 +215,7 @@ export interface GameState {
   cash: number;
   feverCharge: number; // 0..100
   feverRemainingSec: number;
+  superFeverActive: boolean;
   machines: VendingMachineState[];
   selectedMachineId: string;
   globalUpgrades: Record<GlobalUpgradeId, number>;
@@ -249,7 +250,7 @@ export type GameVisualEvent =
   | { type: 'upgraded_global'; upgradeId: GlobalUpgradeId; level: number }
   | { type: 'site_unlocked'; siteId: SiteId; machineId: string }
   | { type: 'era_advanced'; era: EraId }
-  | { type: 'fever_started'; multiplier: number }
+  | { type: 'fever_started'; multiplier: number; superFever?: boolean }
   | { type: 'golden_can_spawned' }
   | { type: 'golden_can_claimed'; amount: number }
   | { type: 'news'; beat: NewsBeatDef }
@@ -274,6 +275,8 @@ export interface GlobalMetrics {
   totalRevenuePerSec: number;
   totalSalesPerSec: number;
   feverMultiplier: number;
+  feverBoostPotentialMultiplier: number;
+  superFeverActive: boolean;
   eraProgressRatio: number;
   grandGoalProgressRatio: number;
   nextGoalLabel: string;

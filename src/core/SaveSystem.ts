@@ -98,6 +98,7 @@ export function createInitialGameState(): GameState {
     cash: 440,
     feverCharge: 0,
     feverRemainingSec: 0,
+    superFeverActive: false,
     machines: [machine1],
     selectedMachineId: machine1.id,
     globalUpgrades: createEmptyGlobalUpgrades(),
@@ -302,13 +303,16 @@ export function sanitizeLoadedState(raw: unknown): GameState | null {
     ? obj.seenNewsIds.filter((x): x is string => typeof x === 'string')
     : [];
 
+  const feverRemainingSec = safeClamp(obj.feverRemainingSec, 0, 120, 0);
+
   const state: GameState = {
     version: CURRENT_SAVE_VERSION,
     started: typeof obj.started === 'boolean' ? obj.started : true,
     era: rawEra,
     cash: safeNonNeg(obj.cash, base.cash),
     feverCharge: safeClamp(obj.feverCharge, 0, 100, 0),
-    feverRemainingSec: safeClamp(obj.feverRemainingSec, 0, 120, 0),
+    feverRemainingSec,
+    superFeverActive: feverRemainingSec > 0 ? Boolean(obj.superFeverActive) : false,
     machines,
     selectedMachineId,
     globalUpgrades,

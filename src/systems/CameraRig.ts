@@ -18,8 +18,10 @@ export class CameraRig {
   private zoomOffset = 0;
   private trauma = 0;
   private fovPunch = 0;
+  private fovOffset = 0;
   private baseFov = 44;
   private reducedMotion = false;
+  private isDragging = false;
 
   private readonly currentPos = new THREE.Vector3(1.8, 1.65, 4.4);
   private readonly currentTarget = new THREE.Vector3(0.0, 1.15, 0.0);
@@ -81,6 +83,14 @@ export class CameraRig {
     this.reducedMotion = reduced;
   }
 
+  public setDragging(active: boolean): void {
+    this.isDragging = active;
+  }
+
+  public setFovOffset(deg: number): void {
+    this.fovOffset = THREE.MathUtils.clamp(deg, -12, 16);
+  }
+
   addTrauma(amount: number): void {
     if (this.reducedMotion) return;
     this.trauma = Math.min(1.0, this.trauma + amount);
@@ -135,9 +145,13 @@ export class CameraRig {
       // 'machine' active play
       baseYaw = 0.25;
       basePitch = 0.17;
-      baseDist = isPortrait ? 5.45 : 4.30;
+      if (!this.reducedMotion && !this.isDragging) {
+        baseYaw += Math.sin(elapsed * 0.55) * 0.016;
+        basePitch += Math.cos(elapsed * 0.42) * 0.008;
+      }
+      baseDist = isPortrait ? 5.55 : 4.35;
       targetX = 0.04;
-      targetY = isPortrait ? 1.24 : 1.05;
+      targetY = isPortrait ? 1.04 : 1.22;
       targetZ = 0.05;
       targetFov = isPortrait ? 51 : 44;
     }
@@ -170,12 +184,12 @@ export class CameraRig {
       this.baseFov += (targetFov - this.baseFov) * k;
     }
 
-    // Apply trauma shake & FOV punch cleanly without polluting damped base state
+    // Apply trauma shake, FOV punch & Tween-driven FOV offset cleanly without polluting damped base state
     this.trauma = Math.max(0, this.trauma - 1.55 * dt);
     this.fovPunch *= Math.exp(-dt / 0.2);
     if (this.fovPunch < 0.005) this.fovPunch = 0;
 
-    const nextFov = this.baseFov + this.fovPunch;
+    const nextFov = this.baseFov + this.fovPunch + (this.reducedMotion ? 0 : this.fovOffset);
     if (Math.abs(this.camera.fov - nextFov) > 0.01) {
       this.camera.fov = nextFov;
       this.camera.updateProjectionMatrix();

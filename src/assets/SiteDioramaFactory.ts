@@ -38,6 +38,132 @@ function createUvRectPlane(
   return geo;
 }
 
+function createDioramaContactShadowTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createRadialGradient(64, 64, 6, 64, 64, 60);
+    grad.addColorStop(0.0, 'rgba(6, 10, 20, 0.95)');
+    grad.addColorStop(0.48, 'rgba(6, 10, 20, 0.62)');
+    grad.addColorStop(0.78, 'rgba(6, 10, 20, 0.20)');
+    grad.addColorStop(1.0, 'rgba(6, 10, 20, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 128);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createSkylineFacadeTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const facadeRng = createSeededRandom(419);
+
+    // Rich deep navy-slate concrete base with subtle vertical gradient
+    const baseGrad = ctx.createLinearGradient(0, 0, 0, 512);
+    baseGrad.addColorStop(0.0, '#1e2b42');
+    baseGrad.addColorStop(0.55, '#192438');
+    baseGrad.addColorStop(1.0, '#11192a');
+    ctx.fillStyle = baseGrad;
+    ctx.fillRect(0, 0, 512, 512);
+
+    // Subtle concrete weathering & architectural spandrel bands
+    for (let floor = 0; floor < 10; floor += 1) {
+      const fy = floor * 51;
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.09)';
+      ctx.fillRect(0, fy, 512, 4);
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.32)';
+      ctx.fillRect(0, fy + 44, 512, 5);
+    }
+
+    // Vertical structural pilasters
+    for (let col = 0; col <= 6; col += 1) {
+      const px = Math.floor((col / 6) * 512);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
+      ctx.fillRect(px - 3, 0, 6, 512);
+    }
+
+    // Multi-tone apartment/office windows (lit warm, cool TV glow, curtained, dark glass)
+    const cols = 6;
+    const rows = 10;
+    const cellW = 512 / cols;
+    const cellH = 512 / rows;
+
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        const wx = Math.round(c * cellW + 12);
+        const wy = Math.round(r * cellH + 10);
+        const ww = Math.round(cellW - 24);
+        const wh = Math.round(cellH - 18);
+
+        // Recessed window frame
+        ctx.fillStyle = '#090e1a';
+        ctx.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
+
+        const roll = facadeRng();
+        if (roll < 0.24) {
+          // Warm cozy apartment glow with interior top shadow
+          const wGrad = ctx.createLinearGradient(wx, wy, wx, wy + wh);
+          wGrad.addColorStop(0, '#f59e0b');
+          wGrad.addColorStop(0.55, '#fde68a');
+          wGrad.addColorStop(1, '#fef3c7');
+          ctx.fillStyle = wGrad;
+          ctx.fillRect(wx, wy, ww, wh);
+        } else if (roll < 0.38) {
+          // Half-curtained / blinds window (top shaded, warm bottom glow)
+          ctx.fillStyle = '#1e293b';
+          ctx.fillRect(wx, wy, ww, Math.round(wh * 0.48));
+          ctx.fillStyle = '#fcd34d';
+          ctx.fillRect(wx, wy + Math.round(wh * 0.48), ww, wh - Math.round(wh * 0.48));
+          // Vertical curtain fold
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
+          ctx.fillRect(wx, wy, Math.round(ww * 0.28), wh);
+        } else if (roll < 0.49) {
+          // Soft cool-blue office/TV lit room
+          const cGrad = ctx.createLinearGradient(wx, wy, wx, wy + wh);
+          cGrad.addColorStop(0, '#38bdf8');
+          cGrad.addColorStop(1, '#bae6fd');
+          ctx.fillStyle = cGrad;
+          ctx.fillRect(wx, wy, ww, wh);
+        } else if (roll < 0.62) {
+          // Dim amber nightlight / heavily curtained
+          ctx.fillStyle = '#473626';
+          ctx.fillRect(wx, wy, ww, wh);
+          ctx.fillStyle = 'rgba(251, 191, 36, 0.38)';
+          ctx.fillRect(wx + Math.round(ww * 0.3), wy + 2, Math.round(ww * 0.4), wh - 4);
+        } else {
+          // Dark unlit reflective glass pane with faint twilight sky reflection
+          const dGrad = ctx.createLinearGradient(wx, wy, wx + ww, wy + wh);
+          dGrad.addColorStop(0, '#1e304c');
+          dGrad.addColorStop(0.5, '#0f172a');
+          dGrad.addColorStop(1, '#162238');
+          ctx.fillStyle = dGrad;
+          ctx.fillRect(wx, wy, ww, wh);
+        }
+
+        // Crisp center window mullion + aluminum sill highlight
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.62)';
+        ctx.fillRect(wx + Math.round(ww * 0.5) - 1, wy, 2, wh);
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.22)';
+        ctx.fillRect(wx - 2, wy + wh + 1, ww + 4, 2);
+      }
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function buildSiteDiorama(
   siteId: SiteId,
   materials: MaterialLibrary,
@@ -157,7 +283,13 @@ export function buildSiteDiorama(
     root.add(markingMesh);
   }
 
-  // Surrounding Ground Apron + Opaque Distant Horizon Skyline
+  // Shared radial-gradient soft contact shadow collector (rendered in 1 InstancedMesh at y = 0.015)
+  const contactShadowSpots: Array<[number, number, number, number]> = [
+    // Vending machine footprint (extending slightly under the right-side coin hopper pedestal leg)
+    [0.14, 0.02, 2.08, 1.38],
+  ];
+
+  // Surrounding Ground Apron + Rich Architectural Distant Horizon Skyline
   if (!isSpaceSite && siteId !== 'skyport') {
     const apronMat = trackMat(
       new THREE.MeshStandardMaterial({
@@ -175,25 +307,31 @@ export function buildSiteDiorama(
     apronMesh.receiveShadow = true;
     root.add(apronMesh);
 
+    const skylineFacadeTex = trackTex(createSkylineFacadeTexture());
     const skylineMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0x263248,
-        roughness: 0.85,
-        metalness: 0.15,
+        color: 0xdbeafe,
+        map: skylineFacadeTex,
+        emissiveMap: skylineFacadeTex,
+        emissive: 0xffffff,
+        emissiveIntensity: 0.44,
+        roughness: 0.82,
+        metalness: 0.14,
       }),
     );
-    const windowStripMat = trackMat(
+    const rooftopMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0x1e293b,
-        emissive: 0xfde68a,
-        emissiveIntensity: 0.85,
-        roughness: 0.4,
+        color: 0x1b263b,
+        roughness: 0.88,
+        metalness: 0.18,
       }),
     );
     const blockGeo = trackGeo(new THREE.BoxGeometry(1, 1, 1));
     const skylineInst = new THREE.InstancedMesh(blockGeo, skylineMat, 20);
-    const windowInst = new THREE.InstancedMesh(blockGeo, windowStripMat, 40);
+    // 20 parapet rims + 20 rooftop AC/penthouse silhouettes = 40 instances in 1 draw call
+    const rooftopDetailInst = new THREE.InstancedMesh(blockGeo, rooftopMat, 40);
     skylineInst.name = 'distantSkyline';
+    rooftopDetailInst.name = 'distantSkylineRooftops';
     for (let i = 0; i < 20; i += 1) {
       const ang = -Math.PI * 0.92 + (i / 19) * Math.PI * 0.84; // behind diorama
       const dist = rng.range(16, 23);
@@ -203,27 +341,38 @@ export function buildSiteDiorama(
       const cx = Math.cos(ang) * dist;
       const cz = Math.sin(ang) * dist;
       const cy = h * 0.5 - 1.2;
+      const roofY = cy + h * 0.5;
+
       dummy.position.set(cx, cy, cz);
       dummy.rotation.set(0, -ang, 0);
       dummy.scale.set(w, h, d);
       dummy.updateMatrix();
       skylineInst.setMatrixAt(i, dummy.matrix);
 
-      // Two warm lit window accent strips on the inward-facing facade
-      const innerR = dist - w * 0.5 - 0.02;
-      const wx = Math.cos(ang) * innerR;
-      const wz = Math.sin(ang) * innerR;
-      for (let b = 0; b < 2; b += 1) {
-        dummy.position.set(wx, cy + (b === 0 ? h * 0.18 : -h * 0.1), wz);
-        dummy.rotation.set(0, -ang, 0);
-        dummy.scale.set(0.05, Math.max(0.22, h * 0.08), d * 0.68);
-        dummy.updateMatrix();
-        windowInst.setMatrixAt(i * 2 + b, dummy.matrix);
-      }
+      // Rooftop parapet rim cap
+      dummy.position.set(cx, roofY + 0.09, cz);
+      dummy.rotation.set(0, -ang, 0);
+      dummy.scale.set(w * 1.04, 0.2, d * 1.04);
+      dummy.updateMatrix();
+      rooftopDetailInst.setMatrixAt(i * 2, dummy.matrix);
+
+      // Rooftop AC outdoor unit / mechanical penthouse silhouette
+      const acOffsetAlong = (i % 2 === 0 ? 1 : -1) * d * 0.22;
+      const acOffsetIn = w * 0.14;
+      const cosA = Math.cos(-ang);
+      const sinA = Math.sin(-ang);
+      const acX = cx + acOffsetIn * cosA + acOffsetAlong * sinA;
+      const acZ = cz - acOffsetIn * sinA + acOffsetAlong * cosA;
+      const acH = rng.range(0.32, 0.58);
+      dummy.position.set(acX, roofY + 0.18 + acH * 0.5, acZ);
+      dummy.rotation.set(0, -ang, 0);
+      dummy.scale.set(Math.max(0.42, w * 0.28), acH, Math.max(0.45, d * 0.3));
+      dummy.updateMatrix();
+      rooftopDetailInst.setMatrixAt(i * 2 + 1, dummy.matrix);
     }
     skylineInst.instanceMatrix.needsUpdate = true;
-    windowInst.instanceMatrix.needsUpdate = true;
-    root.add(skylineInst, windowInst);
+    rooftopDetailInst.instanceMatrix.needsUpdate = true;
+    root.add(skylineInst, rooftopDetailInst);
   }
 
   // ===========================================================================
@@ -1292,6 +1441,71 @@ export function buildSiteDiorama(
       shardInst.instanceMatrix.needsUpdate = true;
     });
   }
+
+  // ===========================================================================
+  // 3. SHARED SOFT CONTACT SHADOW GROUNDING PLANES (1 InstancedMesh at y=0.015)
+  // ===========================================================================
+  if (siteId === 'alley') {
+    contactShadowSpots.push(
+      // Blue recycling trash bin
+      [1.70, -0.08, 0.78, 0.78],
+      // Potted shrubs
+      [1.92, -0.45, 0.62, 0.62],
+      [4.35, -1.25, 0.62, 0.62],
+      [-3.55, -0.85, 0.62, 0.62],
+      // Utility pole base & plastic crate stacks
+      [-2.45, -0.35, 0.56, 0.56],
+      [-1.75, -1.55, 0.84, 0.72],
+      [-2.25, -1.48, 0.74, 0.64],
+      [1.82, -1.35, 0.82, 0.70],
+      // Retro corner shop base
+      [3.25, -2.75, 4.1, 2.75],
+    );
+  } else if (siteId === 'station') {
+    contactShadowSpots.push(
+      [-3.2, 0.85, 0.75, 0.75],
+      [2.82, -1.35, 2.8, 1.55],
+    );
+  } else if (siteId === 'arcade') {
+    contactShadowSpots.push([2.35, 0.15, 1.85, 0.88]);
+  } else if (siteId === 'office') {
+    contactShadowSpots.push(
+      [-3.4, -0.6, 1.45, 1.45],
+      [3.3, -0.4, 1.45, 1.45],
+      [2.65, 1.15, 0.92, 0.92],
+      [-3.3, 1.45, 0.92, 0.92],
+    );
+  }
+
+  const contactShadowTex = trackTex(createDioramaContactShadowTexture());
+  const contactShadowMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: contactShadowTex,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    }),
+  );
+  const contactShadowGeo = trackGeo(new THREE.PlaneGeometry(1, 1));
+  contactShadowGeo.rotateX(-Math.PI * 0.5);
+  const contactShadowInst = new THREE.InstancedMesh(
+    contactShadowGeo,
+    contactShadowMat,
+    contactShadowSpots.length,
+  );
+  contactShadowInst.name = 'siteContactShadows';
+  contactShadowSpots.forEach(([sx, sz, sw, sd], idx) => {
+    dummy.position.set(sx, 0.015, sz);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(sw, 1, sd);
+    dummy.updateMatrix();
+    contactShadowInst.setMatrixAt(idx, dummy.matrix);
+  });
+  contactShadowInst.instanceMatrix.needsUpdate = true;
+  root.add(contactShadowInst);
 
   return {
     siteId,

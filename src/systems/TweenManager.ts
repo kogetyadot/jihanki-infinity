@@ -1,5 +1,7 @@
 export type Easing = (t: number) => number;
 
+export const linear: Easing = (t) => t;
+
 export const easeInQuad: Easing = (t) => t * t;
 
 export const easeOutCubic: Easing = (t) => 1 - Math.pow(1 - t, 3);
@@ -11,6 +13,30 @@ export const easeOutBack: Easing = (t) => {
   const c1 = 1.70158;
   const c3 = c1 + 1;
   return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+};
+
+export const easeOutElastic: Easing = (t) => {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  const c4 = (2 * Math.PI) / 3;
+  return Math.pow(2, -10 * t) * Math.sin((t * 10 - 0.75) * c4) + 1;
+};
+
+export type EasingName =
+  | 'linear'
+  | 'easeInQuad'
+  | 'easeOutCubic'
+  | 'easeInOutCubic'
+  | 'easeOutBack'
+  | 'easeOutElastic';
+
+export const easings: Record<EasingName, Easing> = {
+  linear,
+  easeInQuad,
+  easeOutCubic,
+  easeInOutCubic,
+  easeOutBack,
+  easeOutElastic,
 };
 
 interface ActiveTween {
@@ -28,22 +54,23 @@ export class TweenManager {
   tween(
     durationSec: number,
     onUpdate: (value: number) => void,
-    easing: Easing = easeOutCubic,
+    easing: Easing | EasingName = easeOutCubic,
     onComplete?: () => void,
     tag?: string,
   ): void {
+    const easingFn: Easing = typeof easing === 'string' ? easings[easing] : easing;
     if (tag) {
       this.cancelTag(tag);
     }
     if (durationSec <= 0) {
-      onUpdate(easing(1));
+      onUpdate(easingFn(1));
       onComplete?.();
       return;
     }
     this.tweens.push({
       elapsed: 0,
       duration: durationSec,
-      easing,
+      easing: easingFn,
       onUpdate,
       onComplete,
       tag,

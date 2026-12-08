@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DRINK_MAP, DRINKS, SITE_MAP } from '../data/catalog';
 import {
   DrinkId,
@@ -17,7 +18,7 @@ interface PedestrianAgent {
   active: boolean;
   isRegular: boolean;
   isKenji: boolean;
-  phase: 'walk_in' | 'browse' | 'happy' | 'walk_out';
+  phase: 'walk_in' | 'browse' | 'press' | 'happy' | 'walk_out';
   x: number;
   z: number;
   yaw: number;
@@ -26,13 +27,23 @@ interface PedestrianAgent {
   exitX: number;
   speed: number;
   timer: number;
+  happyDuration: number;
   walkCycle: number;
   hopHeight: number;
   hasDrink: boolean;
   hasCrate: boolean;
+  drinkColor: THREE.Color;
   shirtColor: THREE.Color;
   hairColor: THREE.Color;
   pantsColor: THREE.Color;
+}
+
+function easeOutBack(t: number): number {
+  const clamped = Math.min(1, Math.max(0, t));
+  const c1 = 1.70158;
+  const c3 = c1 + 1;
+  const x = clamped - 1;
+  return 1 + c3 * x * x * x + c1 * x * x;
 }
 
 interface FlyingDrink {
@@ -73,6 +84,7 @@ export interface LivingWorldUpdateParams {
     stopX: number;
     stopZ: number;
   };
+  superFeverActive?: boolean;
 }
 
 const MAX_ACTORS = 9; // up to 7 pedestrians + 1 regular + 1 Kenji
@@ -98,8 +110,9 @@ export class LivingWorld {
   private readonly hairInst: THREE.InstancedMesh;
   private readonly torsoInst: THREE.InstancedMesh;
   private readonly limbInst: THREE.InstancedMesh; // 4 per actor (2 arms + 2 legs)
-  private readonly propInst: THREE.InstancedMesh; // bags / Kenji cap / crate / held drink
-  private readonly shadowInst: THREE.InstancedMesh;
+  private readonly propInst: THREE.InstancedMesh; // Kenji crate
+  private readonly heldCanInst: THREE.InstancedMesh; // Drink-colored mini can held by buyers (+1 DC)
+  private readonly shadowInst: THREE.InstancedMesh; // Soft circular contact shadows (+1 DC)
 
   // Kei-Van Delivery Truck
   private readonly keiVanGroup = new THREE.Group();
@@ -160,15 +173,36 @@ export class LivingWorld {
     const torsoGeo = trackGeo(new THREE.CylinderGeometry(0.11, 0.135, 0.34, 10));
     const limbGeo = trackGeo(new THREE.CapsuleGeometry(0.042, 0.22, 4, 8));
     const propGeo = trackGeo(new THREE.BoxGeometry(0.22, 0.16, 0.16));
-    const shadowGeo = trackGeo(new THREE.PlaneGeometry(0.46, 0.46));
+    const heldCanGeo = trackGeo(new THREE.CylinderGeometry(0.036, 0.036, 0.115, 10));
+    const heldCanMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.28,
+        metalness: 0.45,
+        envMapIntensity: 1.0,
+      }),
+    );
+    const shadowGeo = trackGeo(new THREE.PlaneGeometry(0.48, 0.48));
     shadowGeo.rotateX(-Math.PI * 0.5);
+    const pedShadowMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        map: materials.textures.contactShadowTex,
+        transparent: true,
+        opacity: 0.45,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      }),
+    );
 
     this.headInst = new THREE.InstancedMesh(headGeo, materials.pedSkinInstancedMat, MAX_ACTORS);
     this.hairInst = new THREE.InstancedMesh(hairGeo, materials.pedDarkInstancedMat, MAX_ACTORS);
     this.torsoInst = new THREE.InstancedMesh(torsoGeo, materials.pedClothInstancedMat, MAX_ACTORS);
     this.limbInst = new THREE.InstancedMesh(limbGeo, materials.pedDarkInstancedMat, MAX_ACTORS * 4);
     this.propInst = new THREE.InstancedMesh(propGeo, materials.pedClothInstancedMat, MAX_ACTORS);
-    this.shadowInst = new THREE.InstancedMesh(shadowGeo, materials.contactShadow, MAX_ACTORS);
+    this.heldCanInst = new THREE.InstancedMesh(heldCanGeo, heldCanMat, MAX_ACTORS);
+    this.shadowInst = new THREE.InstancedMesh(shadowGeo, pedShadowMat, MAX_ACTORS);
 
     for (const inst of [
       this.headInst,
@@ -176,6 +210,7 @@ export class LivingWorld {
       this.torsoInst,
       this.limbInst,
       this.propInst,
+      this.heldCanInst,
       this.shadowInst,
     ]) {
       inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -213,10 +248,12 @@ export class LivingWorld {
         exitX: -dir * 4.9,
         speed: isKenji ? 1.65 : this.rng.range(0.75, 1.15),
         timer: this.rng.range(0.4, 2.2),
+        happyDuration: 0.24,
         walkCycle: this.rng.range(0, Math.PI * 2),
-        hopHeight: 0,
+        hopHeight: 0.14,
         hasDrink: false,
         hasCrate: isKenji,
+        drinkColor: new THREE.Color(DRINKS[0].primaryColor),
         shirtColor: new THREE.Color(
           isKenji ? 0x0284c7 : this.rng.pick(SHIRT_PALETTE),
         ),
@@ -283,8 +320,20 @@ export class LivingWorld {
     // -------------------------------------------------------------------------
     // 3. DELIVERY DRONES (up to 3)
     // -------------------------------------------------------------------------
-    const droneBodyGeo = trackGeo(new THREE.BoxGeometry(0.32, 0.1, 0.24));
-    const droneRotorGeo = trackGeo(new THREE.TorusGeometry(0.11, 0.015, 6, 14));
+    const droneHull = new THREE.BoxGeometry(0.26, 0.09, 0.20);
+    const droneBoom = new THREE.BoxGeometry(0.50, 0.028, 0.036);
+    droneBoom.translate(0, 0.034, 0);
+    const droneHubL = new THREE.CylinderGeometry(0.026, 0.032, 0.056, 8);
+    droneHubL.translate(-0.22, 0.056, 0);
+    const droneHubR = new THREE.CylinderGeometry(0.026, 0.032, 0.056, 8);
+    droneHubR.translate(0.22, 0.056, 0);
+    const mergedDroneBody = mergeGeometries([droneHull, droneBoom, droneHubL, droneHubR], false);
+    droneHull.dispose();
+    droneBoom.dispose();
+    droneHubL.dispose();
+    droneHubR.dispose();
+    const droneBodyGeo = trackGeo(mergedDroneBody ?? new THREE.BoxGeometry(0.32, 0.1, 0.24));
+    const droneRotorGeo = trackGeo(new THREE.TorusGeometry(0.105, 0.014, 6, 14));
     droneRotorGeo.rotateX(Math.PI * 0.5);
     const droneCrateGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.14, 0.18));
 
@@ -425,8 +474,10 @@ export class LivingWorld {
   }
 
   onVendDrop(drinkId: DrinkId, _isIc: boolean, anchors: MachineWorldAnchors): void {
-    // Pick a browsing/nearby actor to receive or bounce toward
-    const buyer = this.actors.find((a) => a.active && !a.isKenji && a.phase === 'browse');
+    // Pick a pressing/browsing actor to receive the drink and perform Beat 2 joy hop
+    const buyer = this.actors.find(
+      (a) => a.active && !a.isKenji && (a.phase === 'press' || a.phase === 'browse'),
+    );
     const endPos = buyer
       ? new THREE.Vector3(buyer.x, 0.72, buyer.z)
       : new THREE.Vector3(
@@ -442,10 +493,13 @@ export class LivingWorld {
     this.spawnDrinkArc(drinkId, anchors.chuteAnchor, ctrl, endPos, 0.38);
 
     if (buyer) {
+      const drinkDef = DRINK_MAP[drinkId] ?? DRINKS[0];
       buyer.phase = 'happy';
       buyer.hasDrink = true;
-      buyer.timer = 0.55;
-      buyer.hopHeight = 0.24;
+      buyer.drinkColor.set(drinkDef.primaryColor);
+      buyer.happyDuration = 0.24;
+      buyer.timer = 0.24;
+      buyer.hopHeight = 0.14;
     }
   }
 
@@ -504,15 +558,26 @@ export class LivingWorld {
     return this.goldenGroup.getWorldPosition(out);
   }
 
+  update(
+    dt: number,
+    elapsed: number,
+    params: LivingWorldUpdateParams,
+    superFeverActive = false,
+  ): void {
+    this.syncAndUpdate(dt, elapsed, params, superFeverActive);
+  }
+
   syncAndUpdate(
     dt: number,
     elapsed: number,
     params: LivingWorldUpdateParams,
+    superFeverActive = false,
   ): void {
     const clampedDt = Math.min(Math.max(dt, 0), 0.1);
     this.setSite(params.siteId);
 
     const { state, metrics, anchors, walkway } = params;
+    const isSuperFever = superFeverActive || Boolean(params.superFeverActive);
     const feverActive = state.feverRemainingSec > 0;
     const era = state.era;
 
@@ -521,13 +586,25 @@ export class LivingWorld {
     // -------------------------------------------------------------------------
     const desiredPeds = Math.min(
       MAX_ACTORS - 1,
-      3 + Math.min(4, Math.floor(era + (metrics.effectiveSalesPerSec > 2 ? 1 : 0) + (feverActive ? 1 : 0))),
+      3 +
+        Math.min(
+          5,
+          Math.floor(
+            era +
+              (metrics.effectiveSalesPerSec > 2 ? 1 : 0) +
+              (feverActive ? 1 : 0) +
+              (isSuperFever ? 1 : 0),
+          ),
+        ),
     );
     const kenjiActive = (state.globalUpgrades.partTimeRestock ?? 0) >= 1;
-    const doorClearZ = params.machine.doorOpen ? 1.78 : walkway.stopZ;
+    const doorOpen = params.machine.doorOpen;
+    const doorClearZ = doorOpen ? 2.30 : walkway.stopZ;
     if (!kenjiActive) {
       this.kenjiWasActive = false;
     }
+
+    const superMult = isSuperFever ? 1.6 : 1.0;
 
     for (let i = 0; i < MAX_ACTORS; i += 1) {
       const a = this.actors[i];
@@ -540,22 +617,22 @@ export class LivingWorld {
 
       if (a.isKenji) {
         // Position Kenji cleanly clear of the open door swing when active, then jog between crates & machine
-        const kenjiZ = params.machine.doorOpen ? 1.38 : 0.92;
-        const kenjiStopX = params.machine.doorOpen ? -1.82 : -1.42;
+        const kenjiZ = doorOpen ? 1.55 : 0.92;
+        const kenjiStopX = doorOpen ? -1.88 : -1.42;
         if (!this.kenjiWasActive || (clampedDt === 0 && elapsed === 0)) {
           a.x = kenjiStopX;
           a.z = kenjiZ;
           a.yaw = Math.PI * 0.32;
           a.hasCrate = true;
         } else {
-          const loop = (elapsed * 0.42) % 2;
+          const loop = (elapsed * 0.42 * superMult) % 2;
           const goingToMachine = loop < 1;
           const goalX = goingToMachine ? kenjiStopX : -3.45;
           const dx = goalX - a.x;
           if (Math.abs(dx) > 0.06) {
-            a.x += Math.sign(dx) * Math.min(Math.abs(dx), 1.65 * clampedDt);
+            a.x += Math.sign(dx) * Math.min(Math.abs(dx), 1.65 * superMult * clampedDt);
             a.yaw = dx > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-            a.walkCycle += clampedDt * 10;
+            a.walkCycle += clampedDt * 10 * superMult;
           } else {
             a.yaw = goingToMachine ? Math.PI * 0.32 : -Math.PI * 0.5;
           }
@@ -563,10 +640,10 @@ export class LivingWorld {
           a.hasCrate = goingToMachine;
         }
       } else {
-        // Customer AI state machine
-        const speedMult = feverActive ? 1.45 : 1.0;
-        if (params.machine.doorOpen && a.targetZ < 1.88 && a.phase === 'walk_in') {
-          a.targetZ = 1.92;
+        // Customer AI state machine (with DC-1 Super-Fever 1.6x boost & DC-2 3-beat purchase joy)
+        const speedMult = (feverActive ? 1.45 : 1.0) * superMult;
+        if (doorOpen && a.targetX < 1.15 && a.targetZ < 2.25 && a.phase === 'walk_in') {
+          a.targetZ = 2.30;
         }
         if (a.phase === 'walk_in') {
           const dx = a.targetX - a.x;
@@ -574,7 +651,7 @@ export class LivingWorld {
           const dist = Math.hypot(dx, dz);
           if (dist < 0.08) {
             a.phase = 'browse';
-            a.timer = this.rng.range(0.5, 1.15);
+            a.timer = this.rng.range(0.5, 1.15) / superMult;
             a.yaw = Math.PI; // face machine (-Z)
           } else {
             const step = Math.min(dist, a.speed * speedMult * clampedDt);
@@ -584,23 +661,39 @@ export class LivingWorld {
             a.walkCycle += clampedDt * a.speed * speedMult * 7.5;
           }
         } else if (a.phase === 'browse') {
-          if (params.machine.doorOpen && a.z < 1.88) {
-            a.z = Math.min(1.92, a.z + 1.4 * clampedDt);
+          if (doorOpen && a.x < 1.15 && a.z < 2.25) {
+            a.z = Math.min(2.30, a.z + 1.8 * clampedDt);
           }
           a.timer -= clampedDt * speedMult;
           a.yaw = Math.PI + Math.sin(elapsed * 2 + i) * 0.12;
           if (a.timer <= 0) {
+            // Beat 1: 0.18s lean forward toward machine to press drink button
+            a.phase = 'press';
+            a.timer = 0.18;
+            a.yaw = Math.PI;
+          }
+        } else if (a.phase === 'press') {
+          a.timer -= clampedDt;
+          a.yaw = Math.PI;
+          if (a.timer <= 0) {
+            // Beat 2: 0.24s easeOutBack joy hop holding machine's current drink-colored mini can
+            const slotDrinkId =
+              params.machine.slots[i % Math.max(1, params.machine.slots.length)] ?? 'coffee_black';
+            const drinkDef = DRINK_MAP[slotDrinkId] ?? DRINKS[0];
             a.phase = 'happy';
             a.hasDrink = true;
-            a.timer = 0.45;
+            a.drinkColor.set(drinkDef.primaryColor);
+            a.happyDuration = 0.24;
+            a.timer = 0.24;
             a.hopHeight = 0.14;
           }
         } else if (a.phase === 'happy') {
           a.timer -= clampedDt;
           if (a.timer <= 0) {
+            // Beat 3: Walk away holding the mini can proudly
             a.phase = 'walk_out';
             a.targetX = a.exitX;
-            a.targetZ = walkway.walkZ + this.rng.range(-0.18, 0.18);
+            a.targetZ = (doorOpen ? Math.max(2.32, walkway.walkZ) : walkway.walkZ) + this.rng.range(-0.18, 0.18);
           }
         } else {
           const dx = a.targetX - a.x;
@@ -612,9 +705,12 @@ export class LivingWorld {
             a.phase = 'walk_in';
             a.hasDrink = false;
             a.x = fromLeft ? walkway.minX : walkway.maxX;
-            a.z = walkway.walkZ + this.rng.range(-0.16, 0.16);
+            a.z = (doorOpen ? Math.max(2.30, walkway.walkZ) : walkway.walkZ) + this.rng.range(-0.16, 0.16);
             a.targetX = walkway.stopX + this.rng.range(-0.62, 0.62);
-            a.targetZ = doorClearZ + this.rng.range(-0.08, 0.20);
+            a.targetZ = doorClearZ + this.rng.range(-0.04, 0.20);
+            if (doorOpen && a.targetX < 1.15 && a.targetZ < 2.25) {
+              a.targetZ = 2.30;
+            }
             a.exitX = fromLeft ? walkway.maxX : walkway.minX;
           } else {
             const step = Math.min(dist, a.speed * speedMult * clampedDt);
@@ -627,14 +723,18 @@ export class LivingWorld {
       }
     }
 
-    // Enforce open-door swing clearance & pairwise separation even at dt === 0
+    // Enforce strict open-door swing clearance (z >= 2.25 OR x >= 1.15) & pairwise separation
     const enforceDoorClearance = (a: PedestrianAgent) => {
-      if (!params.machine.doorOpen) return;
+      if (!doorOpen) return;
       if (a.isKenji) {
-        a.x = Math.min(a.x, -1.80);
-        a.z = Math.max(a.z, 1.38);
-      } else if (a.x >= -1.78 && a.x <= 0.28 && a.z < 1.92) {
-        a.z = 1.92;
+        a.x = Math.min(a.x, -1.85);
+        a.z = Math.max(a.z, 1.55);
+      } else if (a.x < 1.15 && a.z < 2.25) {
+        if (a.x >= 0.72) {
+          a.x = 1.18;
+        } else {
+          a.z = 2.25;
+        }
       }
     };
 
@@ -669,43 +769,67 @@ export class LivingWorld {
     let actorCount = 0;
     let limbCount = 0;
     let propCount = 0;
+    let heldCanCount = 0;
 
     for (let i = 0; i < MAX_ACTORS; i += 1) {
       const a = this.actors[i];
       if (!a.active) continue;
 
-      const hopY =
-        a.phase === 'happy'
-          ? Math.abs(Math.sin((1 - a.timer / 0.55) * Math.PI)) * a.hopHeight
-          : Math.abs(Math.sin(a.walkCycle)) * 0.028;
+      let hopY = Math.abs(Math.sin(a.walkCycle)) * 0.028;
+      if (a.phase === 'happy') {
+        const dur = Math.max(0.01, a.happyDuration);
+        const progress = 1 - Math.max(0, a.timer) / dur;
+        // 0.24s easeOutBack joy hop peaking at y + 0.14m
+        if (progress < 0.55) {
+          const upT = progress / 0.55;
+          hopY = Math.max(0, easeOutBack(upT) * (a.hopHeight / 1.1));
+        } else {
+          const downT = (progress - 0.55) / 0.45;
+          hopY = Math.cos(downT * Math.PI * 0.5) * a.hopHeight;
+        }
+      }
+
+      // Beat 1: 0.18s lean forward toward machine (~0.16 rad pitch)
+      const pressLeanPitch =
+        a.phase === 'press'
+          ? Math.sin((1 - Math.max(0, a.timer) / 0.18) * Math.PI) * 0.16
+          : 0;
 
       const idx = actorCount;
       actorCount += 1;
 
-      // Contact shadow on ground
-      this.dummy.position.set(a.x, 0.008, a.z);
+      // Soft circular contact shadow disc on ground (y = 0.014)
+      this.dummy.position.set(a.x, 0.014, a.z);
       this.dummy.rotation.set(0, 0, 0);
-      this.dummy.scale.setScalar(1.0 - hopY * 0.6);
+      this.dummy.scale.setScalar(Math.max(0.68, 1.0 - hopY * 1.1));
       this.dummy.updateMatrix();
       this.shadowInst.setMatrixAt(idx, this.dummy.matrix);
 
+      const cosY = Math.cos(a.yaw);
+      const sinY = Math.sin(a.yaw);
+      const leanFwdZ = Math.sin(pressLeanPitch) * 0.22;
+
       // Torso
-      this.dummy.position.set(a.x, 0.475 + hopY, a.z);
+      this.dummy.position.set(a.x + sinY * leanFwdZ * 0.45, 0.475 + hopY, a.z + cosY * leanFwdZ * 0.45);
       this.dummy.rotation.set(0, a.yaw, 0);
+      this.dummy.rotateX(pressLeanPitch);
       this.dummy.scale.setScalar(1);
       this.dummy.updateMatrix();
       this.torsoInst.setMatrixAt(idx, this.dummy.matrix);
       this.torsoInst.setColorAt(idx, a.shirtColor);
 
       // Head
-      this.dummy.position.set(a.x, 0.775 + hopY, a.z);
+      this.dummy.position.set(a.x + sinY * leanFwdZ, 0.775 + hopY, a.z + cosY * leanFwdZ);
       this.dummy.rotation.set(0, a.yaw, 0);
+      this.dummy.rotateX(pressLeanPitch * 0.85);
+      this.dummy.scale.setScalar(1);
       this.dummy.updateMatrix();
       this.headInst.setMatrixAt(idx, this.dummy.matrix);
 
       // Hair / Cap
-      this.dummy.position.set(a.x, 0.80 + hopY, a.z);
-      this.dummy.rotation.set(a.isKenji ? -0.15 : 0, a.yaw, 0);
+      this.dummy.position.set(a.x + sinY * leanFwdZ, 0.80 + hopY, a.z + cosY * leanFwdZ);
+      this.dummy.rotation.set(0, a.yaw, 0);
+      this.dummy.rotateX((a.isKenji ? -0.15 : 0) + pressLeanPitch * 0.85);
       this.dummy.scale.setScalar(a.isKenji ? 1.08 : 1.0);
       this.dummy.updateMatrix();
       this.hairInst.setMatrixAt(idx, this.dummy.matrix);
@@ -714,9 +838,18 @@ export class LivingWorld {
       // 4 Limbs (2 legs + 2 arms)
       const isWalking = a.phase === 'walk_in' || a.phase === 'walk_out' || a.isKenji;
       const swing = isWalking ? Math.sin(a.walkCycle) * 0.55 : 0;
-      const reachArm = a.phase === 'browse' ? -1.15 : a.hasCrate ? -0.85 : swing;
-      const cosY = Math.cos(a.yaw);
-      const sinY = Math.sin(a.yaw);
+      const rightArmRx =
+        a.phase === 'happy'
+          ? -2.35 // Raised proudly during joy hop
+          : a.phase === 'press'
+            ? -1.48 // Reaching out to press button
+            : a.hasDrink
+              ? -1.18 // Holding mini can proudly while walking away
+              : a.phase === 'browse'
+                ? -0.92
+                : a.hasCrate
+                  ? -0.85
+                  : swing;
 
       const limbSpecs: Array<{
         ox: number;
@@ -727,8 +860,8 @@ export class LivingWorld {
       }> = [
         { ox: -0.065, oy: 0.155, oz: 0, rx: swing, color: a.pantsColor },
         { ox: 0.065, oy: 0.155, oz: 0, rx: -swing, color: a.pantsColor },
-        { ox: -0.15, oy: 0.455, oz: 0, rx: -swing * 0.8, color: a.shirtColor },
-        { ox: 0.15, oy: 0.455, oz: 0, rx: reachArm, color: a.shirtColor },
+        { ox: -0.15, oy: 0.455, oz: 0, rx: a.phase === 'happy' ? -1.45 : -swing * 0.8, color: a.shirtColor },
+        { ox: 0.15, oy: 0.455, oz: 0, rx: rightArmRx, color: a.shirtColor },
       ];
       for (const spec of limbSpecs) {
         const wx = a.x + spec.ox * cosY + spec.oz * sinY;
@@ -743,21 +876,35 @@ export class LivingWorld {
         limbCount += 1;
       }
 
-      // Prop (Kenji crate or pedestrian held drink/bag)
-      if (a.hasCrate || a.hasDrink) {
-        const fwd = a.hasCrate ? 0.26 : 0.2;
+      // Kenji delivery crate
+      if (a.hasCrate) {
+        const fwd = 0.26;
         const px = a.x + sinY * fwd;
         const pz = a.z + cosY * fwd;
         this.dummy.position.set(px, 0.495 + hopY, pz);
         this.dummy.rotation.set(0, a.yaw, 0);
-        this.dummy.scale.setScalar(a.hasCrate ? 1.25 : 0.42);
+        this.dummy.scale.setScalar(1.25);
         this.dummy.updateMatrix();
         this.propInst.setMatrixAt(propCount, this.dummy.matrix);
-        this.propInst.setColorAt(
-          propCount,
-          new THREE.Color(a.hasCrate ? 0x0ea5e9 : 0xfbbf24),
-        );
+        this.propInst.setColorAt(propCount, new THREE.Color(0x0ea5e9));
         propCount += 1;
+      }
+
+      // Beat 2 & 3: Drink-colored mini can held in the customer's raised right hand
+      if (a.hasDrink && !a.isKenji) {
+        const isJoyRaised = a.phase === 'happy';
+        const handSide = 0.16;
+        const handFwd = isJoyRaised ? 0.18 : 0.22;
+        const handY = (isJoyRaised ? 0.72 : 0.56) + hopY;
+        const cx = a.x + handSide * cosY + handFwd * sinY;
+        const cz = a.z - handSide * sinY + handFwd * cosY;
+        this.dummy.position.set(cx, handY, cz);
+        this.dummy.rotation.set(0, a.yaw, isJoyRaised ? -0.18 : 0.08);
+        this.dummy.scale.setScalar(1.0);
+        this.dummy.updateMatrix();
+        this.heldCanInst.setMatrixAt(heldCanCount, this.dummy.matrix);
+        this.heldCanInst.setColorAt(heldCanCount, a.drinkColor);
+        heldCanCount += 1;
       }
     }
     this.kenjiWasActive = kenjiActive;
@@ -768,6 +915,7 @@ export class LivingWorld {
     this.shadowInst.count = actorCount;
     this.limbInst.count = limbCount;
     this.propInst.count = propCount;
+    this.heldCanInst.count = heldCanCount;
     if (actorCount > 0) {
       this.headInst.instanceMatrix.needsUpdate = true;
       this.hairInst.instanceMatrix.needsUpdate = true;
@@ -781,6 +929,10 @@ export class LivingWorld {
     if (propCount > 0) {
       this.propInst.instanceMatrix.needsUpdate = true;
       if (this.propInst.instanceColor) this.propInst.instanceColor.needsUpdate = true;
+    }
+    if (heldCanCount > 0) {
+      this.heldCanInst.instanceMatrix.needsUpdate = true;
+      if (this.heldCanInst.instanceColor) this.heldCanInst.instanceColor.needsUpdate = true;
     }
 
     // -------------------------------------------------------------------------
@@ -843,32 +995,38 @@ export class LivingWorld {
 
     if (droneCount > 0) {
       const droneConfigs: Array<{ bx: number; ax: number; by: number; bz: number; phase: number; speed: number }> = [
-        { bx: -0.78, ax: 0.08, by: 2.28, bz: 0.14, phase: 0.0, speed: 1.1 },
-        { bx: 0.94, ax: 0.14, by: 2.34, bz: 0.10, phase: 1.9, speed: 1.0 },
-        { bx: 0.46, ax: 0.28, by: 2.40, bz: -0.20, phase: 0.8, speed: 0.95 },
+        { bx: -0.78, ax: 0.08, by: 2.52, bz: 0.14, phase: 0.0, speed: 1.1 },
+        { bx: 0.94, ax: 0.14, by: 2.58, bz: 0.10, phase: 1.9, speed: 1.0 },
+        { bx: 0.46, ax: 0.28, by: 2.66, bz: -0.20, phase: 0.8, speed: 0.95 },
       ];
       for (let d = 0; d < droneCount; d += 1) {
         const cfg = droneConfigs[d] ?? droneConfigs[0];
         const t = elapsed * cfg.speed + cfg.phase;
         const dx = THREE.MathUtils.clamp(cfg.bx + Math.sin(t) * cfg.ax, -0.8, 1.2);
-        const dy = THREE.MathUtils.clamp(cfg.by + Math.sin(elapsed * 2.0 + cfg.phase) * 0.08, 2.25, 2.65);
+        const dy = THREE.MathUtils.clamp(cfg.by + Math.sin(elapsed * 2.0 + cfg.phase) * 0.06, 2.46, 2.76);
         const dz = cfg.bz + Math.cos(t * 0.85) * 0.16;
+        const yaw = t * 0.45;
+        const droneScale = 1.12;
 
         this.dummy.position.set(dx, dy, dz);
-        this.dummy.rotation.set(Math.sin(t) * 0.12, t * 0.45, Math.cos(t) * 0.12);
-        this.dummy.scale.setScalar(1.12);
+        this.dummy.rotation.set(0, yaw, 0);
+        this.dummy.scale.setScalar(droneScale);
         this.dummy.updateMatrix();
         this.droneBodyInst.setMatrixAt(d, this.dummy.matrix);
 
-        this.dummy.position.set(dx, dy - 0.11, dz);
+        this.dummy.position.set(dx, dy - 0.11 * droneScale, dz);
+        this.dummy.rotation.set(0, yaw, 0);
+        this.dummy.scale.setScalar(droneScale);
         this.dummy.updateMatrix();
         this.droneCrateInst.setMatrixAt(d, this.dummy.matrix);
 
+        const cosY = Math.cos(yaw);
+        const sinY = Math.sin(yaw);
         for (let r = 0; r < 2; r += 1) {
-          const rxOff = r === 0 ? -0.22 : 0.22;
-          this.dummy.position.set(dx + rxOff, dy + 0.075, dz);
+          const localX = (r === 0 ? -0.22 : 0.22) * droneScale;
+          this.dummy.position.set(dx + localX * cosY, dy + 0.072 * droneScale, dz - localX * sinY);
           this.dummy.rotation.set(0, elapsed * 24 + r, 0);
-          this.dummy.scale.setScalar(1.12);
+          this.dummy.scale.setScalar(droneScale);
           this.dummy.updateMatrix();
           this.droneRotorInst.setMatrixAt(d * 2 + r, this.dummy.matrix);
         }

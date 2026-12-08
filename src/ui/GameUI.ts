@@ -202,11 +202,14 @@ export class GameUI {
   private readonly titleNewCancelBtn: HTMLButtonElement;
   private readonly titleBgmBtn: HTMLButtonElement;
   private readonly titleSeBtn: HTMLButtonElement;
+  private readonly frostVignetteEl: HTMLDivElement;
+  private readonly sceneFadeEl: HTMLDivElement;
 
   private readonly hudTop: HTMLElement;
   private readonly cashValueEl: HTMLSpanElement;
   private readonly rateValueEl: HTMLSpanElement;
   private readonly feverPillEl: HTMLSpanElement;
+  private readonly superFeverPillEl: HTMLSpanElement;
   private readonly eraPlateEl: HTMLDivElement;
   private readonly eraTagEl: HTMLSpanElement;
   private readonly eraNameEl: HTMLSpanElement;
@@ -338,6 +341,11 @@ export class GameUI {
   private lastPipState = false;
   private cacheMap = new Map<string, string>();
   private calloutTimeouts = new Set<number>();
+  private pendingNewsQueue: NewsBeatDef[] = [];
+  private pendingUnlockQueue: string[] = [];
+  private sceneFadeTimer: number | null = null;
+  private milestoneGuardTimer: number | null = null;
+  private readonly clickGuardMap = new Map<string, number>();
 
   // Bound document/window listeners
   private readonly handleWindowBlur = (): void => {
@@ -433,10 +441,23 @@ export class GameUI {
     this.root.appendChild(this.mapPinsLayer);
 
     // ------------------------------------------------------------------
+    // 1c. Frost Vignette & Scene Transition Veil
+    // ------------------------------------------------------------------
+    this.frostVignetteEl = document.createElement('div');
+    this.frostVignetteEl.className = 'jh-frost-vignette';
+    this.frostVignetteEl.setAttribute('aria-hidden', 'true');
+    this.root.appendChild(this.frostVignetteEl);
+
+    this.sceneFadeEl = document.createElement('div');
+    this.sceneFadeEl.className = 'jh-scene-fade';
+    this.sceneFadeEl.setAttribute('aria-hidden', 'true');
+    this.root.appendChild(this.sceneFadeEl);
+
+    // ------------------------------------------------------------------
     // 2. Top HUD
     // ------------------------------------------------------------------
     this.hudTop = document.createElement('header');
-    this.hudTop.className = 'jh-hud-top is-hidden';
+    this.hudTop.className = 'jh-hud-top is-layer-hidden';
     this.hudTop.innerHTML = `
       <div class="jh-hud-left">
         <div class="jh-cash-housing">
@@ -454,6 +475,7 @@ export class GameUI {
             </div>
           </div>
         </div>
+        <span class="jh-super-fever-pill is-hidden jh-num" data-role="super-fever-pill">${ICON.sparkle}<span>超・極冷ラッシュ ×1.5</span></span>
         <div class="jh-era-plate is-hidden" data-role="era-plate">
           <div class="jh-era-head">
             <span class="jh-era-tag" data-role="era-tag">第1章</span>
@@ -495,6 +517,7 @@ export class GameUI {
     this.cashValueEl = this.hudTop.querySelector('[data-role="cash-val"]') as HTMLSpanElement;
     this.rateValueEl = this.hudTop.querySelector('[data-role="rate-val"]') as HTMLSpanElement;
     this.feverPillEl = this.hudTop.querySelector('[data-role="fever-pill"]') as HTMLSpanElement;
+    this.superFeverPillEl = this.hudTop.querySelector('[data-role="super-fever-pill"]') as HTMLSpanElement;
     this.eraPlateEl = this.hudTop.querySelector('[data-role="era-plate"]') as HTMLDivElement;
     this.eraTagEl = this.hudTop.querySelector('[data-role="era-tag"]') as HTMLSpanElement;
     this.eraNameEl = this.hudTop.querySelector('[data-role="era-name"]') as HTMLSpanElement;
@@ -550,7 +573,7 @@ export class GameUI {
     // 4. Bottom Tactile Vending Dock
     // ------------------------------------------------------------------
     this.dockWrap = document.createElement('div');
-    this.dockWrap.className = 'jh-dock-wrap is-hidden';
+    this.dockWrap.className = 'jh-dock-wrap is-layer-hidden';
     this.dockWrap.innerHTML = `
       <div class="jh-switcher is-hidden" data-role="switcher">
         <button type="button" class="jh-btn jh-btn--steel jh-switch-arrow" data-role="prev-machine" aria-label="前の自販機">${ICON.chevronLeft}</button>
@@ -803,35 +826,50 @@ export class GameUI {
     this.bindEvents();
   }
 
+  private allowClick(key: string, e?: Event, cooldownMs = 150): boolean {
+    if (e) e.stopPropagation();
+    const now = performance.now();
+    const last = this.clickGuardMap.get(key) ?? -Infinity;
+    if (now - last < cooldownMs) return false;
+    this.clickGuardMap.set(key, now);
+    return true;
+  }
+
   private bindEvents(): void {
     // Title CTA & Audio
-    this.titleCtaBtn.addEventListener('click', () => {
+    this.titleCtaBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('title-cta', e)) return;
       this.callbacks.onUiHoverOrClick();
       this.titleNewConfirmBox.classList.add('is-hidden');
       this.callbacks.onStartGame();
     });
-    this.titleNewGameBtn.addEventListener('click', () => {
+    this.titleNewGameBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('title-new', e)) return;
       this.callbacks.onUiHoverOrClick();
       this.titleNewGameBtn.classList.add('is-hidden');
       this.titleNewConfirmBox.classList.remove('is-hidden');
     });
-    this.titleNewCancelBtn.addEventListener('click', () => {
+    this.titleNewCancelBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('title-new-cancel', e)) return;
       this.callbacks.onUiHoverOrClick();
       this.titleNewConfirmBox.classList.add('is-hidden');
       this.titleNewGameBtn.classList.remove('is-hidden');
     });
-    this.titleNewDoBtn.addEventListener('click', () => {
+    this.titleNewDoBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('title-new-do', e)) return;
       this.callbacks.onUiHoverOrClick();
       this.titleNewConfirmBox.classList.add('is-hidden');
       this.callbacks.onStartNewGame();
     });
-    this.titleBgmBtn.addEventListener('click', () => {
+    this.titleBgmBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('title-bgm', e)) return;
       this.callbacks.onUiHoverOrClick();
       if (this.lastState) {
         this.callbacks.onUpdateSettings({ bgmEnabled: !this.lastState.settings.bgmEnabled });
       }
     });
-    this.titleSeBtn.addEventListener('click', () => {
+    this.titleSeBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('title-se', e)) return;
       this.callbacks.onUiHoverOrClick();
       if (this.lastState) {
         this.callbacks.onUpdateSettings({ sfxEnabled: !this.lastState.settings.sfxEnabled });
@@ -839,45 +877,53 @@ export class GameUI {
     });
 
     // Top HUD
-    this.goalBtn.addEventListener('click', () => {
+    this.goalBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('goal-btn', e)) return;
       this.callbacks.onUiHoverOrClick();
       const target = this.lastGlobalMetrics?.nextGoalTargetType ?? 'upgrade';
       if (target === 'site') this.openDrawer('expansion');
       else if (target === 'mod' || target === 'upgrade') this.openDrawer('machine');
       else this.openDrawer('archive');
     });
-    this.mapToggleBtn.addEventListener('click', () => {
+    this.mapToggleBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('map-toggle', e)) return;
       this.callbacks.onUiHoverOrClick();
       if (this.drawerOpen) this.closeDrawer();
       this.callbacks.onToggleMap();
     });
-    this.bgmBtn.addEventListener('click', () => {
+    this.bgmBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('bgm-btn', e)) return;
       this.callbacks.onUiHoverOrClick();
       if (this.lastState) {
         this.callbacks.onUpdateSettings({ bgmEnabled: !this.lastState.settings.bgmEnabled });
       }
     });
-    this.seBtn.addEventListener('click', () => {
+    this.seBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('se-btn', e)) return;
       this.callbacks.onUiHoverOrClick();
       if (this.lastState) {
         this.callbacks.onUpdateSettings({ sfxEnabled: !this.lastState.settings.sfxEnabled });
       }
     });
-    this.settingsBtn.addEventListener('click', () => {
+    this.settingsBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('settings-btn', e)) return;
       this.callbacks.onUiHoverOrClick();
       this.setSettingsOpen(true);
     });
 
     // Diegetic World Prompts
-    this.coinPromptBtn.addEventListener('click', () => {
+    this.coinPromptBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('prompt-coin', e)) return;
       this.callbacks.onUiHoverOrClick();
       this.callbacks.onCollectCoins();
     });
-    this.doorPromptBtn.addEventListener('click', () => {
+    this.doorPromptBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('prompt-door', e)) return;
       this.callbacks.onUiHoverOrClick();
       this.callbacks.onToggleDoor();
     });
-    this.goldenPromptBtn.addEventListener('click', () => {
+    this.goldenPromptBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('prompt-golden', e)) return;
       this.callbacks.onUiHoverOrClick();
       this.callbacks.onClaimGoldenCan();
     });
@@ -886,6 +932,7 @@ export class GameUI {
     this.mapPinsLayer.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-map-site]');
       if (!btn) return;
+      if (!this.allowClick(`map-pin:${btn.dataset.mapSite}`, e)) return;
       const siteId = btn.dataset.mapSite as SiteId;
       const unlocked = btn.dataset.unlocked === '1';
       this.callbacks.onUiHoverOrClick();
@@ -897,15 +944,18 @@ export class GameUI {
     });
 
     // Machine Switcher
-    this.prevMachineBtn.addEventListener('click', () => {
+    this.prevMachineBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('prev-machine', e)) return;
       this.callbacks.onUiHoverOrClick();
       this.callbacks.onCycleMachine(-1);
     });
-    this.nextMachineBtn.addEventListener('click', () => {
+    this.nextMachineBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('next-machine', e)) return;
       this.callbacks.onUiHoverOrClick();
       this.callbacks.onCycleMachine(1);
     });
-    this.switchPlateBtn.addEventListener('click', () => {
+    this.switchPlateBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('switch-plate', e)) return;
       this.callbacks.onUiHoverOrClick();
       this.openDrawer('machine');
     });
@@ -913,6 +963,7 @@ export class GameUI {
     // Restock Hold Button (Pointer + Keyboard)
     this.restockBtn.addEventListener('pointerdown', (e: PointerEvent) => {
       e.preventDefault();
+      e.stopPropagation();
       this.startRestockHold(e.pointerId);
     });
     this.restockBtn.addEventListener('pointerup', () => this.stopRestockHold());
@@ -933,7 +984,8 @@ export class GameUI {
     });
 
     // Guide pill & Bottom Dock Pushbuttons
-    this.guideBtn.addEventListener('click', () => {
+    this.guideBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('guide-btn', e)) return;
       this.callbacks.onUiHoverOrClick();
       if (!this.lastState) return;
       const step = getOnboardingStep(this.lastState);
@@ -949,15 +1001,21 @@ export class GameUI {
         this.openDrawer('machine');
       }
     });
-    this.collectBtn.addEventListener('click', () => {
+    this.collectBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('collect-btn', e)) return;
       this.callbacks.onUiHoverOrClick();
       this.callbacks.onCollectCoins();
     });
-    this.feverBtn.addEventListener('click', () => {
+    this.feverBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.lastState && this.lastState.feverCharge >= 100 && !this.allowClick('fever-activate', undefined, 150)) {
+        return;
+      }
       this.callbacks.onUiHoverOrClick();
       this.callbacks.onPumpFever();
     });
-    this.drawerToggleBtn.addEventListener('click', () => {
+    this.drawerToggleBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('drawer-toggle', e)) return;
       this.callbacks.onUiHoverOrClick();
       if (this.drawerOpen) this.closeDrawer();
       else this.openDrawer();
@@ -1274,15 +1332,17 @@ export class GameUI {
     this.root.classList.toggle('is-reduced-motion', state.settings.reducedMotion);
 
     const isTitle = viewMode === 'title';
-    this.titleLayer.classList.toggle('is-hidden', !isTitle);
-    this.hudTop.classList.toggle('is-hidden', isTitle);
-    this.dockWrap.classList.toggle('is-hidden', isTitle);
+    this.titleLayer.classList.toggle('is-layer-hidden', !isTitle);
+    this.hudTop.classList.toggle('is-layer-hidden', isTitle);
+    this.dockWrap.classList.toggle('is-layer-hidden', isTitle);
 
     if (isTitle) {
       if (this.isRestockHeld) this.stopRestockHold();
       this.worldPromptsLayer.classList.add('is-hidden');
       this.mapPinsLayer.classList.add('is-hidden');
       this.mapBannerEl.classList.add('is-hidden');
+      this.frostVignetteEl.classList.remove('is-active', 'is-super', 'is-ending');
+      this.hideAllToastsImmediate();
 
       this.setText('titleCta', this.titleCtaLabel, isContinueAvailable ? 'つづきから営業' : '営業スタート');
       if (!isContinueAvailable) {
@@ -1307,17 +1367,27 @@ export class GameUI {
     const expansionUnlocked = isExpansionFeatureUnlocked(state);
     const multiUnlocked = isMultiMachineUiUnlocked(state);
 
+    // Flush deferred toasts once onboarding is complete and no overlay is blocking
+    if (this.canDisplayToastNow(step)) {
+      this.flushNextDeferredToast();
+    }
+
     // Top HUD Left
     this.setText('cashVal', this.cashValueEl, formatYen(state.cash));
     this.setText('rateVal', this.rateValueEl, formatRateYen(globalMetrics.totalRevenuePerSec));
 
     const feverActive = state.feverRemainingSec > 0;
+    const superFever = Boolean(globalMetrics.superFeverActive && feverActive);
     this.feverPillEl.classList.toggle('is-hidden', !feverActive);
+    this.superFeverPillEl.classList.toggle('is-hidden', !superFever);
+    this.frostVignetteEl.classList.toggle('is-active', feverActive);
+    this.frostVignetteEl.classList.toggle('is-super', superFever);
+    this.frostVignetteEl.classList.toggle('is-ending', feverActive && state.feverRemainingSec <= 3.0);
     if (feverActive) {
       this.setHtml(
         'feverPill',
         this.feverPillEl,
-        `<span class="jh-label-full">極冷 </span>×${globalMetrics.feverMultiplier.toFixed(1)}`,
+        `<span class="jh-label-full">${superFever ? '超・極冷 ' : '極冷 '}</span>×${globalMetrics.feverMultiplier.toFixed(1)}`,
       );
     }
 
@@ -1492,11 +1562,16 @@ export class GameUI {
       this.setText('feverFull', this.feverTitleFullEl, '極冷ブースト');
       this.setText('feverShort', this.feverTitleShortEl, '極冷');
       const charge = Math.floor(state.feverCharge);
+      const potentialMult = globalMetrics.feverBoostPotentialMultiplier;
+      const multStr = Number.isInteger(potentialMult)
+        ? String(potentialMult)
+        : formatMultiplier(potentialMult, 1);
+      const hasComboReady = state.machines.some((m) => m.masterTuneRemaining > 0);
       this.setHtml(
         'feverSub',
         this.feverSubEl,
         charge >= 100
-          ? `<span class="jh-label-full">タップで売上${globalMetrics.feverMultiplier.toFixed(0)}倍！</span><span class="jh-label-short">発動OK!</span>`
+          ? `<span class="jh-label-full">${hasComboReady ? `超・極冷！売上${formatMultiplier(potentialMult * 1.5, 1)}倍` : `タップで売上${multStr}倍！`}</span><span class="jh-label-short">${hasComboReady ? '超・発動OK!' : `売上${multStr}倍!`}</span>`
           : `<span class="jh-label-full">ゲージ ${charge}%</span><span class="jh-label-short">${charge}%</span>`,
       );
       this.setAttr('feverFill', this.feverFillEl, 'width', `${Math.max(0, Math.min(100, state.feverCharge)).toFixed(1)}%`);
@@ -1550,12 +1625,14 @@ export class GameUI {
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 720;
     const isNarrow = vw <= 680;
-    const minY = isNarrow ? 138 : 114;
-    const maxY = Math.max(minY, vh - (isNarrow ? 188 : 176));
+    const isLandscapeShort = vh <= 460 && vw > vh;
+    const minY = isNarrow ? 138 : isLandscapeShort ? 78 : 114;
+    const maxY = Math.max(minY, vh - (isNarrow ? 228 : isLandscapeShort ? 102 : 176));
     const step = getOnboardingStep(state);
 
-    const clampPos = (pt: { x: number; y: number }, marginX: number) => {
-      const mx = Math.min(marginX, Math.floor(vw * 0.45));
+    const clampPos = (pt: { x: number; y: number }, btn: HTMLElement, minMarginX: number) => {
+      const measuredHalf = Math.ceil((btn.offsetWidth || 0) / 2) + 12;
+      const mx = Math.min(Math.max(minMarginX, measuredHalf), Math.floor(vw * 0.48));
       const maxX = Math.max(mx, vw - mx);
       return {
         x: Math.round(Math.max(mx, Math.min(maxX, pt.x))),
@@ -1571,9 +1648,9 @@ export class GameUI {
     );
     this.coinPromptBtn.classList.toggle('is-hidden', !showCoin);
     if (showCoin && anchors.coin) {
-      const p = clampPos(anchors.coin, 68);
-      this.setAttr('coinPromptPos', this.coinPromptBtn, 'transform', `translate3d(${p.x}px, ${p.y}px, 0) translate(-50%, -100%)`);
       this.setText('coinPromptText', this.coinPromptText, `回収 ${formatYen(machine.uncollectedCash)}`);
+      const p = clampPos(anchors.coin, this.coinPromptBtn, 88);
+      this.setAttr('coinPromptPos', this.coinPromptBtn, 'transform', `translate3d(${p.x}px, ${p.y}px, 0) translate(-50%, -100%)`);
     }
 
     // Sold-out prompt (suppressed unless actually sold out and door closed)
@@ -1581,22 +1658,28 @@ export class GameUI {
     const showDoor = Boolean(anchors.door?.visible && !machine.doorOpen && soldOut);
     this.doorPromptBtn.classList.toggle('is-hidden', !showDoor);
     if (showDoor && anchors.door) {
-      const p = clampPos(anchors.door, 78);
-      this.setAttr('doorPromptPos', this.doorPromptBtn, 'transform', `translate3d(${p.x}px, ${p.y}px, 0) translate(-50%, -100%)`);
       this.doorPromptBtn.classList.remove('is-open');
       this.doorPromptBtn.classList.add('is-urgent');
       this.setHtml('doorPromptIcon', this.doorPromptIcon, ICON.crate);
       this.setText('doorPromptText', this.doorPromptText, '売切！補充しよう');
+      const p = clampPos(anchors.door, this.doorPromptBtn, 88);
+      this.setAttr('doorPromptPos', this.doorPromptBtn, 'transform', `translate3d(${p.x}px, ${p.y}px, 0) translate(-50%, -100%)`);
     }
 
     // Golden Lucky Can prompt
     const showGolden = Boolean(anchors.golden?.visible && state.goldenCan.active);
     this.goldenPromptBtn.classList.toggle('is-hidden', !showGolden);
     if (showGolden && anchors.golden) {
-      const p = clampPos(anchors.golden, isNarrow ? 112 : 96);
+      this.setText(
+        'goldenPromptText',
+        this.goldenPromptText,
+        isNarrow
+          ? `黄金缶！(${Math.ceil(state.goldenCan.remainingSec)}s)`
+          : `ラッキー黄金缶！タップ (${Math.ceil(state.goldenCan.remainingSec)}s)`,
+      );
+      const p = clampPos(anchors.golden, this.goldenPromptBtn, isNarrow ? 96 : 104);
       const goldenY = Math.max(minY, p.y - 12);
       this.setAttr('goldenPromptPos', this.goldenPromptBtn, 'transform', `translate3d(${p.x}px, ${goldenY}px, 0) translate(-50%, -100%)`);
-      this.setText('goldenPromptText', this.goldenPromptText, `ラッキー黄金缶！タップ (${Math.ceil(state.goldenCan.remainingSec)}s)`);
     }
   }
 
@@ -1647,12 +1730,89 @@ export class GameUI {
     this.setOfflineOpen(true);
   }
 
+  public triggerSceneFade(durationMs = 180): void {
+    if (this.lastState?.settings.reducedMotion) return;
+    if (this.sceneFadeTimer !== null) {
+      window.clearTimeout(this.sceneFadeTimer);
+      this.sceneFadeTimer = null;
+    }
+    this.sceneFadeEl.classList.add('is-active');
+    this.sceneFadeTimer = window.setTimeout(() => {
+      this.sceneFadeEl.classList.remove('is-active');
+      this.sceneFadeTimer = null;
+    }, Math.max(80, durationMs));
+  }
+
+  private canDisplayToastNow(stepOverride?: number): boolean {
+    if (this.drawerOpen || this.settingsOpen || this.offlineOpen || this.milestoneOpen) {
+      return false;
+    }
+    const step = stepOverride ?? (this.lastState ? getOnboardingStep(this.lastState) : 1);
+    return step === 0;
+  }
+
+  private isAnyToastVisible(): boolean {
+    return (
+      !this.newsToastEl.classList.contains('is-hidden') ||
+      !this.unlockToastEl.classList.contains('is-hidden')
+    );
+  }
+
+  private hideAllToastsImmediate(): void {
+    if (this.newsTimeoutId !== null) {
+      window.clearTimeout(this.newsTimeoutId);
+      this.newsTimeoutId = null;
+    }
+    if (this.unlockToastTimeoutId !== null) {
+      window.clearTimeout(this.unlockToastTimeoutId);
+      this.unlockToastTimeoutId = null;
+    }
+    this.newsToastEl.classList.remove('is-visible');
+    this.newsToastEl.classList.add('is-hidden');
+    this.unlockToastEl.classList.remove('is-visible');
+    this.unlockToastEl.classList.add('is-hidden');
+  }
+
+  private flushNextDeferredToast(): void {
+    if (!this.canDisplayToastNow() || this.isAnyToastVisible()) return;
+    if (this.pendingUnlockQueue.length > 0) {
+      const nextUnlock = this.pendingUnlockQueue.shift()!;
+      this.displayUnlockBannerNow(nextUnlock);
+      return;
+    }
+    if (this.pendingNewsQueue.length > 0) {
+      const nextNews = this.pendingNewsQueue.shift()!;
+      this.displayNewsToastNow(nextNews);
+    }
+  }
+
   private setOfflineOpen(open: boolean): void {
     this.offlineOpen = open;
     this.offlineModal.classList.toggle('is-hidden', !open);
+    if (open) {
+      this.hideAllToastsImmediate();
+    }
   }
 
   public showNewsToast(beat: NewsBeatDef): void {
+    if (!this.canDisplayToastNow() || this.isAnyToastVisible()) {
+      if (this.pendingNewsQueue.length < 3) {
+        this.pendingNewsQueue.push(beat);
+      }
+      return;
+    }
+    this.displayNewsToastNow(beat);
+  }
+
+  private displayNewsToastNow(beat: NewsBeatDef): void {
+    // Enforce mutual exclusion: hide unlock toast if showing news
+    if (this.unlockToastTimeoutId !== null) {
+      window.clearTimeout(this.unlockToastTimeoutId);
+      this.unlockToastTimeoutId = null;
+    }
+    this.unlockToastEl.classList.remove('is-visible');
+    this.unlockToastEl.classList.add('is-hidden');
+
     this.newsSourceEl.textContent = `第${beat.era}章 • ${beat.source}`;
     this.newsHeadlineEl.textContent = beat.headline;
     this.newsToastEl.classList.remove('is-hidden');
@@ -1664,10 +1824,28 @@ export class GameUI {
     }
     this.newsTimeoutId = window.setTimeout(() => {
       this.hideNewsToast();
-    }, 5500);
+    }, 4500);
   }
 
   public showUnlockBanner(text: string): void {
+    if (!this.canDisplayToastNow()) {
+      if (this.pendingUnlockQueue.length < 3) {
+        this.pendingUnlockQueue.push(text);
+      }
+      return;
+    }
+    this.displayUnlockBannerNow(text);
+  }
+
+  private displayUnlockBannerNow(text: string): void {
+    // Enforce mutual exclusion: unlock banner takes precedence over news toast
+    if (this.newsTimeoutId !== null) {
+      window.clearTimeout(this.newsTimeoutId);
+      this.newsTimeoutId = null;
+    }
+    this.newsToastEl.classList.remove('is-visible');
+    this.newsToastEl.classList.add('is-hidden');
+
     this.unlockToastEl.innerHTML = `${ICON.sparkle}<span>${escapeHtml(text)}</span>`;
     this.unlockToastEl.classList.remove('is-hidden');
     requestAnimationFrame(() => {
@@ -1678,12 +1856,14 @@ export class GameUI {
     }
     this.unlockToastTimeoutId = window.setTimeout(() => {
       this.unlockToastEl.classList.remove('is-visible');
+      this.unlockToastTimeoutId = null;
       window.setTimeout(() => {
         if (!this.unlockToastEl.classList.contains('is-visible')) {
           this.unlockToastEl.classList.add('is-hidden');
+          this.flushNextDeferredToast();
         }
       }, 220);
-    }, 4500);
+    }, 3800);
   }
 
   private hideNewsToast(): void {
@@ -1695,6 +1875,7 @@ export class GameUI {
     window.setTimeout(() => {
       if (!this.newsToastEl.classList.contains('is-visible')) {
         this.newsToastEl.classList.add('is-hidden');
+        this.flushNextDeferredToast();
       }
     }, 220);
   }
@@ -1730,6 +1911,7 @@ export class GameUI {
       this.activeSlotPicker = null;
     }
     this.drawerOpen = true;
+    this.hideAllToastsImmediate();
     this.worldPromptsLayer.classList.add('is-hidden');
     this.mapPinsLayer.classList.add('is-hidden');
     this.drawerScrim.classList.remove('is-hidden');
@@ -1767,8 +1949,9 @@ export class GameUI {
     window.setTimeout(() => {
       if (!this.drawerOpen) {
         this.drawerScrim.classList.add('is-hidden');
+        this.flushNextDeferredToast();
       }
-    }, 200);
+    }, 240);
   }
 
   public isDrawerOpen(): boolean {
@@ -1799,18 +1982,30 @@ export class GameUI {
   public setMilestoneModalOpen(open: boolean): void {
     this.milestoneOpen = open;
     this.milestoneModal.classList.toggle('is-hidden', !open);
+    if (this.milestoneGuardTimer !== null) {
+      window.clearTimeout(this.milestoneGuardTimer);
+      this.milestoneGuardTimer = null;
+    }
     if (open) {
+      this.hideAllToastsImmediate();
       this.worldPromptsLayer.classList.add('is-hidden');
       this.mapPinsLayer.classList.add('is-hidden');
       if (this.lastState) {
         this.refreshMilestoneStats(this.lastState);
       }
+      // 500ms misclick guard on celebration dismiss button
+      this.milestoneContinueBtn.disabled = true;
+      this.milestoneGuardTimer = window.setTimeout(() => {
+        this.milestoneContinueBtn.disabled = false;
+        this.milestoneGuardTimer = null;
+      }, 500);
       if (!this.milestoneVideoFailed) {
         this.milestoneVideo.play().catch(() => {
           // Autoplay blocked or file unavailable; keep frame safe
         });
       }
     } else {
+      this.milestoneContinueBtn.disabled = false;
       this.milestoneVideo.pause();
     }
   }
@@ -1818,6 +2013,9 @@ export class GameUI {
   private setSettingsOpen(open: boolean): void {
     this.settingsOpen = open;
     this.settingsModal.classList.toggle('is-hidden', !open);
+    if (open) {
+      this.hideAllToastsImmediate();
+    }
     if (open && this.lastState) {
       this.settingsSaveMsg.textContent = '';
       this.settingsResetConfirmBox.classList.add('is-hidden');

@@ -27,7 +27,22 @@ export interface ProceduralTextureBundle {
   sidewalkTex: THREE.CanvasTexture;
   posterTex: THREE.CanvasTexture;
   ledState: { mainText: string; subText: string; accentHex: string };
+  setMaxAnisotropy: (maxAniso?: number, isMobile?: boolean) => void;
   dispose: () => void;
+}
+
+let currentMaxAnisotropy = 4;
+const cachedTextures = new Set<THREE.CanvasTexture>();
+
+export function setMaxAnisotropy(maxAniso = 4, isMobile = false): void {
+  const targetAniso = Math.max(1, Math.min(isMobile ? 4 : 8, maxAniso));
+  currentMaxAnisotropy = targetAniso;
+  for (const tex of cachedTextures) {
+    if (tex.anisotropy !== targetAniso) {
+      tex.anisotropy = targetAniso;
+      tex.needsUpdate = true;
+    }
+  }
 }
 
 const DRINK_INDEX_MAP = new Map<DrinkId, number>(
@@ -88,7 +103,7 @@ function makeTexture(
 ): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = options?.srgb === false ? THREE.NoColorSpace : THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = currentMaxAnisotropy;
   const wrap = options?.wrap ?? THREE.ClampToEdgeWrapping;
   tex.wrapS = wrap;
   tex.wrapT = wrap;
@@ -96,6 +111,7 @@ function makeTexture(
     tex.repeat.set(options.repeatX ?? 1, options.repeatY ?? 1);
   }
   tex.needsUpdate = true;
+  cachedTextures.add(tex);
   return tex;
 }
 
@@ -1122,8 +1138,12 @@ export function createProceduralTextures(): ProceduralTextureBundle {
     sidewalkTex,
     posterTex,
     ledState: { mainText: '¥130', subText: 'READY • 01', accentHex: '#38bdf8' },
+    setMaxAnisotropy: (maxAniso = 4, isMobile = false) => {
+      setMaxAnisotropy(maxAniso, isMobile);
+    },
     dispose: () => {
       for (const tex of all) {
+        cachedTextures.delete(tex);
         tex.dispose();
       }
     },

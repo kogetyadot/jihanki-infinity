@@ -28,10 +28,11 @@ import { createSeededRandom, SeededRandom } from '../utils/random';
 import {
   computeAchievedEra,
   computeGlobalMetrics,
+  computeMachineMaxStock,
   computeMachineMetrics,
+  getActiveFeverMultiplier,
   getChassisUpgradeCost,
   getFeverDurationSec,
-  getFeverMultiplier,
   getGlobalUpgradeCost,
   getGoldenCanCooldownRange,
   getGoldenCanRewardMultiplierSec,
@@ -154,6 +155,11 @@ export class GameSimulation {
     // 1. Fever timer
     if (this.state.feverRemainingSec > 0) {
       this.state.feverRemainingSec = Math.max(0, this.state.feverRemainingSec - dt);
+      if (this.state.feverRemainingSec <= 0) {
+        this.state.superFeverActive = false;
+      }
+    } else if (this.state.superFeverActive) {
+      this.state.superFeverActive = false;
     }
 
     // 2. Golden Can lifecycle
@@ -691,15 +697,24 @@ export class GameSimulation {
     if (this.state.feverRemainingSec > 0) {
       const maxDur = getFeverDurationSec(this.state);
       this.state.feverRemainingSec = Math.min(maxDur, this.state.feverRemainingSec + 0.5);
-      return { ok: true, message: '極冷FEVER持続中！' };
+      return {
+        ok: true,
+        message: this.state.superFeverActive ? '超極冷SUPER FEVER持続中！' : '極冷FEVER持続中！',
+      };
     }
 
     this.state.feverCharge = Math.min(100, this.state.feverCharge + 20);
     if (this.state.feverCharge >= 100) {
       this.state.feverCharge = 0;
       this.state.feverRemainingSec = getFeverDurationSec(this.state);
-      const mult = getFeverMultiplier(this.state);
-      this.pendingEvents.push({ type: 'fever_started', multiplier: mult });
+      const hasMasterTune = this.state.machines.some((m) => m.masterTuneRemaining > 0);
+      this.state.superFeverActive = hasMasterTune;
+      const mult = getActiveFeverMultiplier(this.state);
+      this.pendingEvents.push({
+        type: 'fever_started',
+        multiplier: mult,
+        superFever: hasMasterTune,
+      });
     }
     return { ok: true };
   }
@@ -726,9 +741,12 @@ export class GameSimulation {
     } else {
       this.state.feverCharge = 0;
       this.state.feverRemainingSec = getFeverDurationSec(this.state);
+      const hasMasterTune = this.state.machines.some((m) => m.masterTuneRemaining > 0);
+      this.state.superFeverActive = hasMasterTune;
       this.pendingEvents.push({
         type: 'fever_started',
-        multiplier: getFeverMultiplier(this.state),
+        multiplier: getActiveFeverMultiplier(this.state),
+        superFever: hasMasterTune,
       });
     }
 
@@ -823,8 +841,9 @@ export class GameSimulation {
         state.started = true;
         state.era = 1;
         state.cash = 950;
+        const maxStock = computeMachineMaxStock(state, state.machines[0]);
         state.machines[0].doorOpen = true;
-        state.machines[0].stock = 12;
+        state.machines[0].stock = Math.max(16, Math.floor(maxStock * 0.65));
         state.machines[0].uncollectedCash = 280;
         state.machines[0].lifetimeSold = 14;
         state.machines[0].lifetimeRevenue = 2030;
@@ -992,6 +1011,9 @@ export class GameSimulation {
         state.started = true;
         state.era = 5;
         state.cash = 120_000_000_000;
+        state.feverCharge = 100;
+        state.feverRemainingSec = 0;
+        state.superFeverActive = false;
         state.globalUpgrades.speedLoader = 7;
         state.globalUpgrades.coldChain1 = 6;
         state.globalUpgrades.partTimeRestock = 6;

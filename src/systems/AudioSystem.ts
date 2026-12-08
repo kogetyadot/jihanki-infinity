@@ -8,6 +8,7 @@ interface TrackEntry {
   url: string;
   buffer: AudioBuffer | null;
   isProcedural: boolean;
+  mp3Loaded: boolean;
   source: AudioBufferSourceNode | null;
   gain: GainNode | null;
   stopTimer: number | null;
@@ -26,12 +27,22 @@ const DEFAULT_SETTINGS: GameSettings = {
   reducedMotion: false,
 };
 
+export interface AudioDiagnostics {
+  unlocked: boolean;
+  bgmLoaded: string[];
+  activeTrack: string | null;
+  unlockedAtMs: number | null;
+  firstBgmStartedAtMs: number | null;
+  firstTapToBgmMs: number | null;
+}
+
 export class AudioSystem {
   private readonly rng = createSeededRandom(1337);
   private ctx: AudioContext | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
   private bgmGain: GainNode | null = null;
+  private bgmDuckGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
@@ -42,12 +53,16 @@ export class AudioSystem {
   private disposed = false;
   private unlocked = false;
 
+  private unlockedAtMs: number | null = null;
+  private firstBgmStartedAtMs: number | null = null;
+
   private tracks: Record<TrackKey, TrackEntry> = {
     street: {
       key: 'street',
       url: TRACK_URLS.street,
       buffer: null,
       isProcedural: false,
+      mp3Loaded: false,
       source: null,
       gain: null,
       stopTimer: null,
@@ -57,6 +72,7 @@ export class AudioSystem {
       url: TRACK_URLS.cosmic,
       buffer: null,
       isProcedural: false,
+      mp3Loaded: false,
       source: null,
       gain: null,
       stopTimer: null,
@@ -64,7 +80,9 @@ export class AudioSystem {
   };
 
   private activeTrackKey: TrackKey | null = null;
-  private loadingPromise: Promise<void> | null = null;
+  private trackLoadPromises: Partial<Record<TrackKey, Promise<void>>> = {};
+  private fallbackTimer: number | null = null;
+  private prefetchTimer: number | null = null;
 
   // Polyphony & rate-limiting state (AudioContext seconds)
   private lastUiClickTime = -1;
@@ -98,13 +116,29 @@ export class AudioSystem {
         await ctx.resume();
       }
       this.unlocked = ctx.state === 'running';
+      if (this.unlocked && this.unlockedAtMs === null) {
+        this.unlockedAtMs = this.nowMs();
+      }
       this.applyGains();
 
-      if (!this.loadingPromise) {
-        this.loadingPromise = this.loadAllBgmTracks();
+      if (!this.unlocked) return;
+
+      const primaryKey = this.getDesiredTrackKey();
+      const secondaryKey: TrackKey = primaryKey === 'street' ? 'cosmic' : 'street';
+
+      // If primary buffer is already ready, start immediately; otherwise load primary first
+      // with an 800ms procedural fallback timer so BGM is guaranteed within <= 1.0s.
+      if (this.tracks[primaryKey].buffer) {
+        this.syncBgmTrack(false);
+        this.scheduleSecondaryPrefetch(secondaryKey);
+      } else {
+        this.armProceduralFallbackTimer();
+        void this.loadSingleTrack(primaryKey).finally(() => {
+          if (!this.disposed) {
+            this.scheduleSecondaryPrefetch(secondaryKey);
+          }
+        });
       }
-      await this.loadingPromise;
-      this.syncBgmTrack(false);
     } catch {
       // Never throw uncaught errors if autoplay or audio context is blocked
     }
@@ -121,7 +155,13 @@ export class AudioSystem {
     if (this.era === era) return;
     this.era = era;
     if (this.disposed) return;
-    this.syncBgmTrack(true);
+    const desired = this.getDesiredTrackKey();
+    if (this.unlocked && !this.tracks[desired].buffer) {
+      this.armProceduralFallbackTimer();
+      void this.loadSingleTrack(desired);
+    } else {
+      this.syncBgmTrack(true);
+    }
   }
 
   public setPaused(paused: boolean): void {
@@ -131,6 +171,20 @@ export class AudioSystem {
     this.syncPlaybackState();
   }
 
+  public duckBgm(db = -6, holdSec = 0.18, releaseSec = 0.35): void {
+    if (this.disposed || !this.ctx || !this.bgmDuckGain || !this.unlocked) return;
+    const now = this.ctx.currentTime;
+    const duckRatio = Math.max(0.05, Math.min(1, Math.pow(10, db / 20)));
+    const safeHold = Math.max(0.02, holdSec);
+    const safeRelease = Math.max(0.05, releaseSec);
+    const g = this.bgmDuckGain.gain;
+    g.cancelScheduledValues(now);
+    g.setValueAtTime(Math.max(0.05, g.value), now);
+    g.linearRampToValueAtTime(duckRatio, now + 0.03);
+    g.setValueAtTime(duckRatio, now + 0.03 + safeHold);
+    g.linearRampToValueAtTime(1.0, now + 0.03 + safeHold + safeRelease);
+  }
+
   public playUiClick(): void {
     if (!this.canPlaySfx()) return;
     const ctx = this.ctx!;
@@ -138,11 +192,12 @@ export class AudioSystem {
     if (now - this.lastUiClickTime < 0.025) return;
     this.lastUiClickTime = now;
 
+    const jitter = 0.95 + this.rng() * 0.1;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(980, now);
-    osc.frequency.exponentialRampToValueAtTime(520, now + 0.032);
+    osc.frequency.setValueAtTime(980 * jitter, now);
+    osc.frequency.exponentialRampToValueAtTime(520 * jitter, now + 0.032);
 
     gain.gain.setValueAtTime(0.0001, now);
     gain.gain.linearRampToValueAtTime(0.16, now + 0.003);
@@ -368,7 +423,7 @@ export class AudioSystem {
     });
   }
 
-  public getStatus(): { unlocked: boolean; bgmLoaded: string[]; activeTrack: string | null } {
+  public getDiagnostics(): AudioDiagnostics {
     const bgmLoaded: string[] = [];
     for (const key of ['street', 'cosmic'] as TrackKey[]) {
       const entry = this.tracks[key];
@@ -390,16 +445,34 @@ export class AudioSystem {
       activeTrack = entry.isProcedural ? `${entry.key}:procedural` : entry.key;
     }
 
+    const firstTapToBgmMs =
+      this.unlockedAtMs !== null && this.firstBgmStartedAtMs !== null
+        ? Math.max(0, Math.round(this.firstBgmStartedAtMs - this.unlockedAtMs))
+        : null;
+
     return {
       unlocked: this.unlocked,
       bgmLoaded,
       activeTrack,
+      unlockedAtMs: this.unlockedAtMs !== null ? Math.round(this.unlockedAtMs) : null,
+      firstBgmStartedAtMs: this.firstBgmStartedAtMs !== null ? Math.round(this.firstBgmStartedAtMs) : null,
+      firstTapToBgmMs,
     };
+  }
+
+  public getStatus(): AudioDiagnostics {
+    return this.getDiagnostics();
   }
 
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+
+    this.clearFallbackTimer();
+    if (this.prefetchTimer !== null) {
+      window.clearTimeout(this.prefetchTimer);
+      this.prefetchTimer = null;
+    }
 
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
@@ -408,6 +481,7 @@ export class AudioSystem {
     for (const key of ['street', 'cosmic'] as TrackKey[]) {
       this.stopTrackImmediate(this.tracks[key]);
       this.tracks[key].buffer = null;
+      this.tracks[key].mp3Loaded = false;
     }
     this.activeTrackKey = null;
 
@@ -418,9 +492,54 @@ export class AudioSystem {
     this.compressor = null;
     this.masterGain = null;
     this.bgmGain = null;
+    this.bgmDuckGain = null;
     this.sfxGain = null;
     this.noiseBuffer = null;
     this.unlocked = false;
+  }
+
+  private nowMs(): number {
+    return typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+  }
+
+  private getDesiredTrackKey(): TrackKey {
+    return this.era >= 4 ? 'cosmic' : 'street';
+  }
+
+  private clearFallbackTimer(): void {
+    if (this.fallbackTimer !== null) {
+      window.clearTimeout(this.fallbackTimer);
+      this.fallbackTimer = null;
+    }
+  }
+
+  private armProceduralFallbackTimer(): void {
+    if (this.fallbackTimer !== null || typeof window === 'undefined') return;
+    this.fallbackTimer = window.setTimeout(() => {
+      this.fallbackTimer = null;
+      if (this.disposed || !this.ctx || !this.unlocked) return;
+      if (!this.settings.bgmEnabled || this.paused || this.tabHidden) return;
+      const desired = this.getDesiredTrackKey();
+      const entry = this.tracks[desired];
+      if (!entry.buffer) {
+        entry.buffer = this.buildProceduralBgmBuffer(this.ctx, desired);
+        entry.isProcedural = true;
+        this.syncBgmTrack(false);
+      }
+    }, 800);
+  }
+
+  private scheduleSecondaryPrefetch(secondaryKey: TrackKey): void {
+    if (this.disposed || typeof window === 'undefined') return;
+    if (this.tracks[secondaryKey].mp3Loaded || this.trackLoadPromises[secondaryKey]) return;
+    if (this.prefetchTimer !== null) return;
+    this.prefetchTimer = window.setTimeout(() => {
+      this.prefetchTimer = null;
+      if (this.disposed || !this.ctx) return;
+      void this.loadSingleTrack(secondaryKey);
+    }, 1200);
   }
 
   private ensureContext(): AudioContext | null {
@@ -442,9 +561,12 @@ export class AudioSystem {
 
     const masterGain = ctx.createGain();
     const bgmGain = ctx.createGain();
+    const bgmDuckGain = ctx.createGain();
+    bgmDuckGain.gain.setValueAtTime(1.0, ctx.currentTime);
     const sfxGain = ctx.createGain();
 
-    bgmGain.connect(masterGain);
+    bgmGain.connect(bgmDuckGain);
+    bgmDuckGain.connect(masterGain);
     sfxGain.connect(masterGain);
     masterGain.connect(compressor);
     compressor.connect(ctx.destination);
@@ -453,6 +575,7 @@ export class AudioSystem {
     this.compressor = compressor;
     this.masterGain = masterGain;
     this.bgmGain = bgmGain;
+    this.bgmDuckGain = bgmDuckGain;
     this.sfxGain = sfxGain;
     this.applyGains();
 
@@ -498,34 +621,71 @@ export class AudioSystem {
     }
   }
 
-  private async loadAllBgmTracks(): Promise<void> {
-    await Promise.all([this.loadSingleTrack('street'), this.loadSingleTrack('cosmic')]);
-  }
-
-  private async loadSingleTrack(key: TrackKey): Promise<void> {
-    if (this.disposed || !this.ctx) return;
+  private loadSingleTrack(key: TrackKey): Promise<void> {
+    if (this.disposed || !this.ctx) return Promise.resolve();
     const entry = this.tracks[key];
-    if (entry.buffer) return;
+    if (entry.mp3Loaded) return Promise.resolve();
+    const existing = this.trackLoadPromises[key];
+    if (existing) return existing;
 
-    try {
-      const res = await fetch(entry.url);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const arr = await res.arrayBuffer();
-      if (this.disposed || !this.ctx) return;
-      const decoded = await this.ctx.decodeAudioData(arr);
-      if (this.disposed) return;
-      entry.buffer = decoded;
-      entry.isProcedural = false;
-    } catch {
-      if (this.disposed || !this.ctx) return;
-      entry.buffer = this.buildProceduralBgmBuffer(this.ctx, key);
-      entry.isProcedural = true;
-    }
+    const promise = (async () => {
+      try {
+        const res = await fetch(entry.url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const arr = await res.arrayBuffer();
+        if (this.disposed || !this.ctx) return;
+        const decoded = await this.ctx.decodeAudioData(arr);
+        if (this.disposed) return;
+
+        const isDesired = this.getDesiredTrackKey() === key;
+        if (isDesired) {
+          this.clearFallbackTimer();
+        }
+        const wasPlayingProcedural =
+          this.activeTrackKey === key && entry.isProcedural && Boolean(entry.source);
+
+        entry.buffer = decoded;
+        entry.isProcedural = false;
+        entry.mp3Loaded = true;
+
+        if (wasPlayingProcedural) {
+          this.crossfadeWithinEntry(entry, 1.4);
+        } else if (
+          this.unlocked &&
+          this.settings.bgmEnabled &&
+          !this.paused &&
+          !this.tabHidden &&
+          isDesired
+        ) {
+          this.syncBgmTrack(false);
+        }
+      } catch {
+        if (this.disposed || !this.ctx) return;
+        if (!entry.buffer) {
+          entry.buffer = this.buildProceduralBgmBuffer(this.ctx, key);
+          entry.isProcedural = true;
+          if (
+            this.unlocked &&
+            this.settings.bgmEnabled &&
+            !this.paused &&
+            !this.tabHidden &&
+            this.getDesiredTrackKey() === key
+          ) {
+            this.syncBgmTrack(false);
+          }
+        }
+      } finally {
+        delete this.trackLoadPromises[key];
+      }
+    })();
+
+    this.trackLoadPromises[key] = promise;
+    return promise;
   }
 
   private syncBgmTrack(crossfade: boolean): void {
     if (this.disposed || !this.ctx || !this.bgmGain || !this.unlocked) return;
-    const desired: TrackKey = this.era >= 4 ? 'cosmic' : 'street';
+    const desired = this.getDesiredTrackKey();
     const desiredEntry = this.tracks[desired];
 
     if (!this.settings.bgmEnabled) {
@@ -548,6 +708,41 @@ export class AudioSystem {
     }
   }
 
+  private crossfadeWithinEntry(entry: TrackEntry, fadeSec: number): void {
+    if (!this.ctx || !this.bgmGain || !entry.buffer) return;
+    const oldSource = entry.source;
+    const oldGain = entry.gain;
+    // Detach old nodes so startTrack fades in the new decoded MP3 while old procedural fades out
+    entry.source = null;
+    entry.gain = null;
+
+    this.startTrack(entry, fadeSec);
+
+    if (oldSource && oldGain) {
+      const now = this.ctx.currentTime;
+      try {
+        oldGain.gain.cancelScheduledValues(now);
+        oldGain.gain.setValueAtTime(oldGain.gain.value, now);
+        oldGain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+      } catch {
+        // ignore scheduling errors on closed contexts
+      }
+      window.setTimeout(() => {
+        try {
+          oldSource.stop();
+        } catch {
+          // ignore
+        }
+        try {
+          oldSource.disconnect();
+          oldGain.disconnect();
+        } catch {
+          // ignore
+        }
+      }, Math.ceil((fadeSec + 0.1) * 1000));
+    }
+  }
+
   private startTrack(entry: TrackEntry, fadeSec: number): void {
     if (!this.ctx || !this.bgmGain || !entry.buffer) return;
     if (entry.stopTimer !== null) {
@@ -567,6 +762,10 @@ export class AudioSystem {
 
     src.connect(trackGain).connect(this.bgmGain);
     src.start(now);
+
+    if (this.firstBgmStartedAtMs === null) {
+      this.firstBgmStartedAtMs = this.nowMs();
+    }
 
     entry.source = src;
     entry.gain = trackGain;

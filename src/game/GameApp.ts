@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { MaterialLibrary } from '../assets/MaterialLibrary';
+import { setMaxAnisotropy } from '../assets/ProceduralTextures';
 import { buildSiteDiorama, SiteDioramaRig } from '../assets/SiteDioramaFactory';
 import { buildVendingMachineRig, MachineWorldAnchors, VendingMachineRig } from '../assets/VendingMachineFactory';
 import {
@@ -324,6 +325,7 @@ export class GameApp {
         this.restockCombo = 0;
         this.doorAutoCloseTimer = 0;
         this.manualDoorInspect = false;
+        this.ui.triggerSceneFade(180);
         this.lightingRig.snapNextEnvironment();
         this.vendingMachine.snapAnimations();
         this.syncScene(0);
@@ -338,6 +340,7 @@ export class GameApp {
         this.restockCombo = 0;
         this.doorAutoCloseTimer = 0;
         this.manualDoorInspect = false;
+        this.ui.triggerSceneFade(180);
         this.lightingRig.snapNextEnvironment();
         this.vendingMachine.snapAnimations();
         this.syncScene(0);
@@ -352,6 +355,7 @@ export class GameApp {
           this.doorAutoCloseTimer = 0;
           this.manualDoorInspect = false;
           this.ui.closeDrawer();
+          this.ui.triggerSceneFade(180);
           this.lightingRig.snapNextEnvironment();
           this.vendingMachine.snapAnimations();
           this.syncScene(0);
@@ -418,6 +422,7 @@ export class GameApp {
         this.drainAndHandleEvents();
         this.viewMode = 'machine';
         this.ui.closeDrawer();
+        this.ui.triggerSceneFade(180);
         this.cameraRig.setFocusMode('machine', false);
         this.lightingRig.snapNextEnvironment();
         this.vendingMachine.snapAnimations();
@@ -468,6 +473,7 @@ export class GameApp {
         this.viewMode = 'title';
         this.ui.closeDrawer();
         this.ui.setMilestoneModalOpen(false);
+        this.audio.setEra(st.era);
         this.cameraRig.setFocusMode('title', true);
         this.lightingRig.snapNextEnvironment();
         this.vendingMachine.snapAnimations();
@@ -563,6 +569,7 @@ export class GameApp {
     const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height, false);
+    setMaxAnisotropy(this.renderer.capabilities.getMaxAnisotropy(), this.isMobileProfile);
     this.cameraRig.setViewport(width, height);
     this.lightingRig.setMobileQuality(this.isMobileProfile || this.isSoftwareWebGL);
     this.frozenFrameRendered = false;
@@ -714,9 +721,54 @@ export class GameApp {
         break;
       }
       case 'fever_started': {
-        this.audio.playFeverStart();
-        this.cameraRig.punchFov(6);
-        this.cameraRig.addTrauma(0.26);
+        this.audio.duckBgm(-6, 0.18, 0.35);
+        const isSuper = Boolean(ev.superFever);
+        const triggerBurst = () => {
+          this.audio.playFeverStart();
+          this.vfxSystem.emitUpgrade(anchors.topAnchor, isSuper ? '#ec4899' : '#38bdf8');
+          this.cameraRig.addTrauma(isSuper ? 0.38 : 0.26);
+          const p = this.projectWorldToScreen(anchors.topAnchor, this.tempVecC);
+          if (p.visible) {
+            this.ui.showFloatingCallout(
+              isSuper
+                ? `超・極冷ラッシュ！×${ev.multiplier.toFixed(1)}`
+                : `極冷ブースト ×${ev.multiplier.toFixed(1)}！`,
+              p.x,
+              p.y - 20,
+              isSuper ? 'era' : 'cool',
+            );
+          }
+        };
+        if (this.simulation.getState().settings.reducedMotion) {
+          this.cameraRig.setFovOffset(0);
+          triggerBurst();
+        } else {
+          // 0.18s anticipation pull-in (-3 deg) -> burst (+6 deg) -> settle (0 deg)
+          this.tweens.tween(
+            0.18,
+            (t) => this.cameraRig.setFovOffset(-3 * t),
+            'easeInOutCubic',
+            () => {
+              triggerBurst();
+              this.tweens.tween(
+                0.14,
+                (t) => this.cameraRig.setFovOffset(-3 + 9 * t),
+                'easeOutBack',
+                () => {
+                  this.tweens.tween(
+                    0.42,
+                    (t) => this.cameraRig.setFovOffset(6 * (1 - t)),
+                    'easeOutCubic',
+                    undefined,
+                    'fever-fov',
+                  );
+                },
+                'fever-fov',
+              );
+            },
+            'fever-fov',
+          );
+        }
         break;
       }
       case 'golden_can_spawned': {
@@ -807,14 +859,20 @@ export class GameApp {
         stopX: 0.0,
         stopZ: 1.35,
       };
-      this.livingWorld.syncAndUpdate(dt, this.elapsedSec, {
-        siteId: machine.siteId,
-        machine,
-        metrics: machineMetrics,
-        state,
-        anchors,
-        walkway,
-      });
+      this.livingWorld.syncAndUpdate(
+        dt,
+        this.elapsedSec,
+        {
+          siteId: machine.siteId,
+          machine,
+          metrics: machineMetrics,
+          state,
+          anchors,
+          walkway,
+          superFeverActive: feverActive && state.superFeverActive,
+        },
+        feverActive && state.superFeverActive,
+      );
       this.siteDiorama?.update(dt, this.elapsedSec, state.era, feverActive);
 
       if (feverActive && dt > 0) {
@@ -1043,6 +1101,7 @@ export class GameApp {
     const totalDist = Math.hypot(e.clientX - this.pointerStartX, e.clientY - this.pointerStartY);
     if (totalDist > 7) {
       this.pointerDragged = true;
+      this.cameraRig.setDragging(true);
     }
     if (this.pointerDragged && this.viewMode !== 'title') {
       this.cameraRig.addOrbitYaw(-dx * 0.006);
@@ -1054,6 +1113,7 @@ export class GameApp {
     if (!this.pointerDown || e.pointerId !== this.pointerId) return;
     this.pointerDown = false;
     this.pointerId = -1;
+    this.cameraRig.setDragging(false);
 
     if (this.pointerDragged || this.viewMode === 'title') return;
     this.handleCanvasTap(e.clientX, e.clientY);
