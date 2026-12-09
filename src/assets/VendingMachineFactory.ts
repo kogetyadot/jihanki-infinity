@@ -196,6 +196,9 @@ export class VendingMachineRig {
   private readonly cosmicCoreOrb = new THREE.Group();
   private readonly cyberHoloRing = new THREE.Mesh();
   private readonly interiorLightGlow: THREE.Mesh;
+  private readonly displayBackMat: THREE.MeshStandardMaterial;
+  private readonly billMouthMat: THREE.MeshStandardMaterial;
+  private readonly baseDisplayEmissiveIntensity: number;
   private readonly hopperStatusBar: THREE.Mesh;
   private readonly singleChuteTrim: THREE.Group;
 
@@ -229,6 +232,10 @@ export class VendingMachineRig {
   private flapAngle = 0;
   private flapVel = 0;
   private restockBounce = 0;
+  private vendBounceTimer = 0;
+  private readonly vendBounceDuration = 0.28;
+  private vendBounceIntensity = 0;
+  private displayFlashTimer = 0;
   private coinPulse = 0;
   private buttonFlashIndex = -1;
   private buttonFlashTimer = 0;
@@ -243,6 +250,8 @@ export class VendingMachineRig {
   private readonly ownedMaterials: THREE.Material[] = [];
   private readonly dummy = new THREE.Object3D();
   private readonly tmpColor = new THREE.Color();
+  private readonly baseDisplayEmissiveColor = new THREE.Color(0xfff8eb);
+  private readonly lowStockTintColor = new THREE.Color(0xff5a4f);
 
   // Anchor markers inside rig
   private readonly doorAnchorNode = new THREE.Object3D();
@@ -371,7 +380,7 @@ export class VendingMachineRig {
     cabinetChromeMesh.receiveShadow = true;
     this.bodyGroup.add(cabinetChromeMesh);
 
-    // Interior LED work strips (top header + left cabinet jamb + top-right jamb accent)
+    // Interior LED work strips + top-front cabinet status strip (merged: 1 draw call)
     const interiorGlowMat = materials.emissiveCyan.clone();
     interiorGlowMat.emissiveIntensity = 0.25;
     this.ownedMaterials.push(interiorGlowMat);
@@ -380,6 +389,8 @@ export class VendingMachineRig {
         { geo: new THREE.BoxGeometry(0.96, 0.028, 0.04), pos: [0, 2.02, 0.16] },
         { geo: new THREE.BoxGeometry(0.024, 1.76, 0.028), pos: [-0.545, 1.12, 0.24] },
         { geo: new THREE.BoxGeometry(0.024, 0.48, 0.028), pos: [0.545, 1.78, 0.24] },
+        // Top-front brow status strip above closed door edge for instant low-stock visibility
+        { geo: new THREE.BoxGeometry(0.92, 0.024, 0.024), pos: [0, 2.145, 0.372] },
       ]),
     );
     this.interiorLightGlow = new THREE.Mesh(interiorLightGeo, interiorGlowMat);
@@ -468,8 +479,12 @@ export class VendingMachineRig {
     this.paintedBodyMeshes.push(doorBodyMesh);
 
     // Display Showcase Backing (cooled metallic off-white #d9e2ec + top warm-white glow)
+    this.displayBackMat = materials.displayBackMat.clone();
+    this.ownedMaterials.push(this.displayBackMat);
+    this.baseDisplayEmissiveIntensity = this.displayBackMat.emissiveIntensity;
+    this.baseDisplayEmissiveColor.copy(this.displayBackMat.emissive);
     const displayBackGeo = trackGeo(new THREE.BoxGeometry(1.07, 1.01, 0.022));
-    const displayBack = new THREE.Mesh(displayBackGeo, materials.displayBackMat);
+    const displayBack = new THREE.Mesh(displayBackGeo, this.displayBackMat);
     displayBack.name = 'displayBack';
     displayBack.position.set(0.62, 1.41, 0.018);
     displayBack.receiveShadow = true;
@@ -651,9 +666,11 @@ export class VendingMachineRig {
     ledScreen.position.set(0.74, 0.665, 0.144);
     this.doorPivot.add(ledScreen);
 
-    // Bill Acceptor Ready LED strip
+    // Bill Acceptor Ready LED strip (shifts to warm-red warning pulse when stock is low)
+    this.billMouthMat = materials.emissiveGreen.clone();
+    this.ownedMaterials.push(this.billMouthMat);
     const billMouthGeo = trackGeo(new THREE.BoxGeometry(0.105, 0.016, 0.015));
-    const billMouth = new THREE.Mesh(billMouthGeo, materials.emissiveGreen);
+    const billMouth = new THREE.Mesh(billMouthGeo, this.billMouthMat);
     billMouth.name = 'billMouthLed';
     billMouth.position.set(0.48, 0.65, 0.149);
     this.doorPivot.add(billMouth);
@@ -1428,8 +1445,17 @@ export class VendingMachineRig {
     this.doorAngle = this.doorTarget;
     this.doorPivot.rotation.y = this.doorAngle;
     this.latchPivot.rotation.z = this.doorTarget < -0.1 ? -0.55 : 0;
-    (this.interiorLightGlow.material as THREE.MeshStandardMaterial).emissiveIntensity =
-      0.25 + Math.abs(this.doorAngle / 1.82) * 2.4;
+    this.vendBounceTimer = 0;
+    this.vendBounceIntensity = 0;
+    this.displayFlashTimer = 0;
+    this.bodyGroup.position.y = 0;
+    this.bodyGroup.scale.set(1, 1, 1);
+    if (this.doorTarget < -0.1) {
+      const interiorMat = this.interiorLightGlow.material as THREE.MeshStandardMaterial;
+      interiorMat.color.setHex(0x22d3ee);
+      interiorMat.emissive.setHex(0x22d3ee);
+      interiorMat.emissiveIntensity = 0.25 + Math.abs(this.doorAngle / 1.82) * 2.4;
+    }
   }
 
   syncState(
@@ -1509,9 +1535,57 @@ export class VendingMachineRig {
     const latchTarget = machine.doorOpen ? -0.55 : 0;
     this.latchPivot.rotation.z += (latchTarget - this.latchPivot.rotation.z) * doorAlpha;
 
-    // Interior light brightens smoothly when door opens
+    // Bottleneck #1 Visual Cue: Low-Stock warm-red status pulse & empty showcase dimming
+    const lowStockThreshold = Math.max(2, metrics.maxStock * 0.18);
+    const isLowStock = machine.stock <= lowStockThreshold && !machine.doorOpen;
+    const isEmpty = machine.stock <= 0 && !machine.doorOpen;
+    const lowPulse = 0.5 + 0.5 * Math.sin(elapsed * (isEmpty ? 6.5 : 4.2));
+
     const interiorMat = this.interiorLightGlow.material as THREE.MeshStandardMaterial;
-    interiorMat.emissiveIntensity = 0.25 + Math.abs(this.doorAngle / 1.82) * 2.4;
+    if (isLowStock) {
+      interiorMat.color.setHex(0xff5544);
+      interiorMat.emissive.setHex(0xef4444);
+      interiorMat.emissiveIntensity =
+        (isEmpty ? 1.1 : 0.75) + lowPulse * (isEmpty ? 1.35 : 0.95);
+
+      this.billMouthMat.color.setHex(0xff5544);
+      this.billMouthMat.emissive.setHex(0xef4444);
+      this.billMouthMat.emissiveIntensity = (isEmpty ? 1.0 : 0.7) + lowPulse * 1.4;
+    } else {
+      interiorMat.color.setHex(0x22d3ee);
+      interiorMat.emissive.setHex(0x22d3ee);
+      interiorMat.emissiveIntensity = 0.25 + Math.abs(this.doorAngle / 1.82) * 2.4;
+
+      this.billMouthMat.color.setHex(0x22c55e);
+      this.billMouthMat.emissive.setHex(0x22c55e);
+      this.billMouthMat.emissiveIntensity = 1.55;
+    }
+
+    // Showcase shelf luminance flash (from triggerVendBounce) & empty/low-stock glow modulation
+    this.displayFlashTimer = Math.max(0, this.displayFlashTimer - clampedDt);
+    const flashAlpha = this.displayFlashTimer > 0 ? this.displayFlashTimer / 0.16 : 0;
+    const flashBoost = flashAlpha * 0.55;
+    if (isEmpty) {
+      this.displayBackMat.emissive.lerpColors(
+        this.baseDisplayEmissiveColor,
+        this.lowStockTintColor,
+        0.35 + lowPulse * 0.2,
+      );
+      this.displayBackMat.emissiveIntensity =
+        this.baseDisplayEmissiveIntensity * (0.42 + lowPulse * 0.24) + flashBoost;
+    } else if (isLowStock) {
+      this.displayBackMat.emissive.lerpColors(
+        this.baseDisplayEmissiveColor,
+        this.lowStockTintColor,
+        0.16 + lowPulse * 0.16,
+      );
+      this.displayBackMat.emissiveIntensity =
+        this.baseDisplayEmissiveIntensity * (0.86 + lowPulse * 0.22) + flashBoost;
+    } else {
+      this.displayBackMat.emissive.copy(this.baseDisplayEmissiveColor);
+      this.displayBackMat.emissiveIntensity =
+        this.baseDisplayEmissiveIntensity + flashBoost;
+    }
 
     // Swinging pickup chute flap spring
     const flapAccel = -this.flapAngle * 140 - this.flapVel * 14;
@@ -1543,19 +1617,41 @@ export class VendingMachineRig {
     if (this.buttonFlashTimer > 0) {
       this.buttonFlashTimer = Math.max(0, this.buttonFlashTimer - clampedDt);
       if (this.buttonFlashTimer <= 0 && this.buttonFlashIndex >= 0) {
-        this.buttonLensInst.setColorAt(this.buttonFlashIndex, new THREE.Color(0x38bdf8));
+        this.tmpColor.setHex(0x38bdf8);
+        this.buttonLensInst.setColorAt(this.buttonFlashIndex, this.tmpColor);
         if (this.buttonLensInst.instanceColor) this.buttonLensInst.instanceColor.needsUpdate = true;
         this.buttonFlashIndex = -1;
       }
     }
 
-    // Restock settle & coin pulse squash-stretch
+    // Restock settle, tactile vend kickback bounce & coin pulse squash-stretch
     this.restockBounce = Math.max(0, this.restockBounce - clampedDt * 4.5);
     this.coinPulse = Math.max(0, this.coinPulse - clampedDt * 5.0);
 
-    const squashY = 1 - Math.sin(this.restockBounce * Math.PI) * 0.035;
-    const stretchXZ = 1 / Math.sqrt(squashY);
-    this.bodyGroup.scale.set(stretchXZ, squashY, stretchXZ);
+    let vendStretch = 0;
+    let vendHopY = 0;
+    if (this.vendBounceTimer > 0) {
+      this.vendBounceTimer = Math.max(0, this.vendBounceTimer - clampedDt);
+      const p = 1 - this.vendBounceTimer / this.vendBounceDuration;
+      // Snappy damped spring: peaks at +0.035*i, dips to -0.020*i, settles cleanly at 0
+      vendStretch =
+        Math.sin(p * Math.PI * 2) *
+        Math.exp(-1.12 * p) *
+        0.046 *
+        this.vendBounceIntensity;
+      if (p < 0.55) {
+        vendHopY = Math.sin((p / 0.55) * Math.PI) * 0.026 * this.vendBounceIntensity;
+      }
+      if (this.vendBounceTimer <= 0) {
+        this.vendBounceIntensity = 0;
+      }
+    }
+
+    const restockSquash = -Math.sin(this.restockBounce * Math.PI) * 0.035;
+    const scaleY = THREE.MathUtils.clamp(1 + restockSquash + vendStretch, 0.9, 1.12);
+    const stretchXZ = 1 / Math.sqrt(scaleY);
+    this.bodyGroup.scale.set(stretchXZ, scaleY, stretchXZ);
+    this.bodyGroup.position.y = vendHopY;
 
     const hopperScale = 1 + Math.sin(this.coinPulse * Math.PI) * 0.12;
     this.coinHopperGroup.scale.setScalar(hopperScale);
@@ -1601,6 +1697,17 @@ export class VendingMachineRig {
     }
   }
 
+  triggerVendBounce(intensity = 1.0): void {
+    const clamped = THREE.MathUtils.clamp(intensity, 0.2, 2.2);
+    this.vendBounceIntensity = Math.max(this.vendBounceIntensity * 0.5, clamped);
+    this.vendBounceTimer = this.vendBounceDuration;
+    this.displayFlashTimer = 0.16;
+
+    // Stronger pickup chute flap swing
+    this.flapVel = Math.max(this.flapVel, 7.8 + clamped * 3.2);
+    this.flapAngle = Math.max(this.flapAngle, Math.min(0.45, 0.18 + clamped * 0.1));
+  }
+
   triggerVendDrop(drinkId: DrinkId, isIc: boolean): void {
     // Kick pickup chute flap outward
     this.flapVel = Math.max(this.flapVel, 7.2);
@@ -1615,7 +1722,8 @@ export class VendingMachineRig {
     const idx = Math.abs(drinkId.length * 3 + (isIc ? 1 : 0)) % 12;
     this.buttonFlashIndex = idx;
     this.buttonFlashTimer = 0.22;
-    this.buttonLensInst.setColorAt(idx, new THREE.Color(isIc ? 0x67e8f9 : 0xfde047));
+    this.tmpColor.setHex(isIc ? 0x67e8f9 : 0xfde047);
+    this.buttonLensInst.setColorAt(idx, this.tmpColor);
     if (this.buttonLensInst.instanceColor) {
       this.buttonLensInst.instanceColor.needsUpdate = true;
     }

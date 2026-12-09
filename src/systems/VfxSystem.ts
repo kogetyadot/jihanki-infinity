@@ -33,7 +33,7 @@ interface RingSlot {
   color: THREE.Color;
 }
 
-const MAX_PARTICLES = 180;
+const MAX_PARTICLES = 260;
 const MAX_RINGS = 28;
 
 export class VfxSystem {
@@ -53,10 +53,15 @@ export class VfxSystem {
   private particleCursor = 0;
   private ringCursor = 0;
   private feverEmitAccum = 0;
+  private hopperOverflowAccum = 0;
+  private icStreamAccum = 0;
+  private icStreamTick = 0;
   private reducedMotion = false;
 
   private readonly dummy = new THREE.Object3D();
   private readonly tempColor = new THREE.Color();
+  private readonly tempColorB = new THREE.Color();
+  private readonly tempColorC = new THREE.Color();
 
   constructor(rngSeed = 202) {
     this.root.name = 'VfxSystem';
@@ -175,25 +180,30 @@ export class VfxSystem {
     slot.color.copy(cfg.color);
   }
 
-  emitVend(pos: THREE.Vector3, colorHex: string, isIc: boolean): void {
+  emitVend(pos: THREE.Vector3, colorHex: string, isIc: boolean, count = 1): void {
+    const intensity = Math.min(6, Math.max(1, Math.round(count)));
     const baseCol = this.tempColor.set(isIc ? '#22d3ee' : colorHex);
-    const count = this.reducedMotion ? 5 : 11;
-    for (let i = 0; i < count; i += 1) {
+    const accentCol = this.tempColorB.set(isIc ? '#e0f2fe' : '#fbbf24');
+    const numParticles = this.reducedMotion
+      ? Math.min(10, 5 + intensity - 1)
+      : Math.min(26, 10 + (intensity - 1) * 4);
+    const speedBoost = 1 + (intensity - 1) * 0.12;
+    for (let i = 0; i < numParticles; i += 1) {
       const ang = this.rng.range(0, Math.PI * 2);
-      const spd = this.rng.range(0.4, 1.4);
+      const spd = this.rng.range(0.4, 1.45) * speedBoost;
       this.spawnParticle({
         x: pos.x + this.rng.range(-0.08, 0.08),
         y: pos.y + this.rng.range(-0.05, 0.08),
         z: pos.z + this.rng.range(0.0, 0.1),
         vx: Math.cos(ang) * spd,
-        vy: this.rng.range(0.5, 1.6),
+        vy: this.rng.range(0.55, 1.75) * speedBoost,
         vz: Math.sin(ang) * spd + 0.4,
         gravity: 3.2,
         drag: 2.2,
-        life: this.rng.range(0.32, 0.55),
-        startScale: this.rng.range(0.7, 1.25),
+        life: this.rng.range(0.32, 0.58),
+        startScale: this.rng.range(0.7, 1.3),
         endScale: 0.05,
-        color: baseCol,
+        color: i % 3 === 0 ? accentCol : baseCol,
       });
     }
     this.spawnRing({
@@ -205,8 +215,53 @@ export class VfxSystem {
       rz: 0,
       life: 0.38,
       startRadius: 0.08,
-      endRadius: isIc ? 0.58 : 0.44,
+      endRadius: (isIc ? 0.58 : 0.44) + Math.min(0.28, (intensity - 1) * 0.06),
       color: baseCol,
+    });
+  }
+
+  emitSale(pos: THREE.Vector3, colorHex: string, count = 1): void {
+    const intensity = Math.min(6, Math.max(1, Math.round(count)));
+    const confettiCol = this.tempColor.set(colorHex);
+    const goldCol = this.tempColorB.set('#fbbf24');
+    const gleamCol = this.tempColorC.set('#fef08a');
+    const numParticles = this.reducedMotion
+      ? Math.min(10, 4 + intensity)
+      : Math.min(28, 8 + intensity * 4);
+    const speedBoost = 1 + (intensity - 1) * 0.14;
+
+    for (let i = 0; i < numParticles; i += 1) {
+      const ang = this.rng.range(0, Math.PI * 2);
+      const isGoldCoin = i % 2 === 0;
+      const spd = this.rng.range(isGoldCoin ? 0.45 : 0.65, isGoldCoin ? 1.55 : 1.95) * speedBoost;
+      const col = isGoldCoin ? (i % 4 === 0 ? gleamCol : goldCol) : confettiCol;
+      this.spawnParticle({
+        x: pos.x + this.rng.range(-0.1, 0.1),
+        y: pos.y + this.rng.range(-0.04, 0.1),
+        z: pos.z + this.rng.range(0.0, 0.12),
+        vx: Math.cos(ang) * spd,
+        vy: this.rng.range(isGoldCoin ? 0.95 : 0.65, isGoldCoin ? 2.25 : 1.85) * speedBoost,
+        vz: Math.sin(ang) * spd + 0.35,
+        gravity: isGoldCoin ? 4.0 : 2.6,
+        drag: isGoldCoin ? 1.6 : 2.4,
+        life: this.rng.range(0.36, 0.66),
+        startScale: this.rng.range(0.75, 1.38) * (1 + (intensity - 1) * 0.05),
+        endScale: 0.05,
+        color: col,
+      });
+    }
+
+    this.spawnRing({
+      x: pos.x,
+      y: pos.y + 0.04,
+      z: pos.z + 0.06,
+      rx: Math.PI * 0.45,
+      ry: 0,
+      rz: 0,
+      life: 0.38 + Math.min(0.14, (intensity - 1) * 0.03),
+      startRadius: 0.09,
+      endRadius: 0.46 + Math.min(0.36, (intensity - 1) * 0.08),
+      color: intensity >= 3 ? goldCol : confettiCol,
     });
   }
 
@@ -393,8 +448,148 @@ export class VfxSystem {
       life: 0.6,
       startRadius: 0.12,
       endRadius: 1.25,
-      color: new THREE.Color('#f59e0b'),
+      color: this.tempColorB.set('#f59e0b'),
     });
+  }
+
+  emitJackpot(pos: THREE.Vector3): void {
+    const brightGold = this.tempColor.set('#fde047');
+    const richAmber = this.tempColorB.set('#f59e0b');
+    const whiteGlint = this.tempColorC.set('#ffffff');
+    const count = this.reducedMotion ? 16 : 44;
+
+    for (let i = 0; i < count; i += 1) {
+      const ang = this.rng.range(0, Math.PI * 2);
+      const radialSpd = this.rng.range(0.55, 2.35);
+      const col = i % 5 === 0 ? whiteGlint : i % 2 === 0 ? brightGold : richAmber;
+      this.spawnParticle({
+        x: pos.x + this.rng.range(-0.14, 0.14),
+        y: pos.y + this.rng.range(-0.04, 0.12),
+        z: pos.z + this.rng.range(-0.08, 0.14),
+        vx: Math.cos(ang) * radialSpd,
+        vy: this.rng.range(1.85, 3.95),
+        vz: Math.sin(ang) * radialSpd + 0.25,
+        gravity: 4.8,
+        drag: 1.15,
+        life: this.rng.range(0.58, 1.02),
+        startScale: this.rng.range(1.05, 1.85),
+        endScale: 0.08,
+        color: col,
+      });
+    }
+
+    // Double golden expanding rings
+    this.spawnRing({
+      x: pos.x,
+      y: pos.y + 0.04,
+      z: pos.z + 0.05,
+      rx: 0,
+      ry: 0,
+      rz: 0,
+      life: 0.56,
+      startRadius: 0.14,
+      endRadius: 1.48,
+      color: brightGold,
+    });
+    this.spawnRing({
+      x: pos.x,
+      y: pos.y + 0.08,
+      z: pos.z + 0.06,
+      rx: Math.PI * 0.42,
+      ry: 0,
+      rz: 0.22,
+      life: 0.48,
+      startRadius: 0.1,
+      endRadius: 1.2,
+      color: richAmber,
+    });
+  }
+
+  emitHopperOverflow(pos: THREE.Vector3, dt: number): void {
+    const clampedDt = Math.min(Math.max(dt, 0), 0.1);
+    this.hopperOverflowAccum += clampedDt * (this.reducedMotion ? 4 : 11);
+    const brightGold = this.tempColor.set('#fde047');
+    const warmGold = this.tempColorB.set('#fbbf24');
+    const paleGlint = this.tempColorC.set('#fef9c3');
+
+    let spawned = 0;
+    while (this.hopperOverflowAccum >= 1 && spawned < 3) {
+      this.hopperOverflowAccum -= 1;
+      spawned += 1;
+      const pick = spawned % 3;
+      const col = pick === 0 ? paleGlint : pick === 1 ? brightGold : warmGold;
+      this.spawnParticle({
+        x: pos.x + this.rng.range(-0.14, 0.14),
+        y: pos.y + this.rng.range(-0.08, 0.12),
+        z: pos.z + this.rng.range(-0.12, 0.14),
+        vx: this.rng.range(-0.18, 0.18),
+        vy: this.rng.range(0.55, 1.15),
+        vz: this.rng.range(-0.14, 0.18),
+        gravity: 0.35,
+        drag: 1.2,
+        life: this.rng.range(0.45, 0.78),
+        startScale: this.rng.range(0.65, 1.18),
+        endScale: 0.04,
+        color: col,
+      });
+    }
+    if (this.hopperOverflowAccum > 3) {
+      this.hopperOverflowAccum = 0;
+    }
+  }
+
+  emitIcStream(fromPos: THREE.Vector3, dt: number): void {
+    const clampedDt = Math.min(Math.max(dt, 0), 0.1);
+    this.icStreamAccum += clampedDt * (this.reducedMotion ? 5 : 14);
+    const cyan = this.tempColor.set('#22d3ee');
+    const iceCyan = this.tempColorB.set('#67e8f9');
+    const whiteSpark = this.tempColorC.set('#e0f2fe');
+
+    let spawned = 0;
+    while (this.icStreamAccum >= 1 && spawned < 3) {
+      this.icStreamAccum -= 1;
+      spawned += 1;
+      this.icStreamTick += 1;
+      const ang = this.rng.range(0, Math.PI * 2);
+      const col =
+        this.icStreamTick % 4 === 0
+          ? whiteSpark
+          : this.icStreamTick % 2 === 0
+            ? iceCyan
+            : cyan;
+      this.spawnParticle({
+        x: fromPos.x + this.rng.range(-0.07, 0.07),
+        y: fromPos.y + this.rng.range(-0.04, 0.08),
+        z: fromPos.z + this.rng.range(-0.07, 0.07),
+        vx: Math.cos(ang) * this.rng.range(0.05, 0.18),
+        vy: this.rng.range(1.65, 2.65),
+        vz: Math.sin(ang) * this.rng.range(0.05, 0.18),
+        gravity: -0.85,
+        drag: 0.65,
+        life: this.rng.range(0.36, 0.58),
+        startScale: this.rng.range(0.55, 0.96),
+        endScale: 0.04,
+        color: col,
+      });
+
+      if (this.icStreamTick % 8 === 0) {
+        this.spawnRing({
+          x: fromPos.x,
+          y: fromPos.y + 0.05,
+          z: fromPos.z,
+          rx: 0,
+          ry: 0,
+          rz: 0,
+          life: 0.34,
+          startRadius: 0.06,
+          endRadius: 0.34,
+          color: cyan,
+        });
+      }
+    }
+    if (this.icStreamAccum > 3) {
+      this.icStreamAccum = 0;
+    }
   }
 
   update(delta: number): void {

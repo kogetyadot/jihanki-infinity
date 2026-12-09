@@ -89,20 +89,23 @@ export function createMachineState(
 
 export function createInitialGameState(): GameState {
   const machine1 = createMachineState('alley', 1, 0, 1);
-  machine1.stock = 12;
+  machine1.stock = 18;
   machine1.uncollectedCash = 150;
   return {
     version: CURRENT_SAVE_VERSION,
     started: false,
     era: 1,
-    cash: 440,
+    cash: 120,
     feverCharge: 0,
     feverRemainingSec: 0,
     superFeverActive: false,
+    vendComboCount: 0,
+    vendComboRemaining: 0,
     machines: [machine1],
     selectedMachineId: machine1.id,
     globalUpgrades: createEmptyGlobalUpgrades(),
     seenNewsIds: [],
+    claimedMilestoneIds: [],
     unlockedDrinkIds: DRINKS.filter((d) => d.era <= 1).map((d) => d.id),
     milestoneGrandReached: false,
     milestoneGrandDismissed: false,
@@ -123,6 +126,7 @@ export function createInitialGameState(): GameState {
     stats: {
       totalRevenue: 0,
       totalSold: 0,
+      totalManualVends: 0,
       totalManualRestocks: 0,
       totalManualCollects: 0,
       totalGoldenCansClaimed: 0,
@@ -271,6 +275,7 @@ export function sanitizeLoadedState(raw: unknown): GameState | null {
   const stats: GameStats = {
     totalRevenue: safeNonNeg(rawStats.totalRevenue, 0),
     totalSold: safeNonNeg(rawStats.totalSold, 0),
+    totalManualVends: Math.floor(safeNonNeg(rawStats.totalManualVends, 0)),
     totalManualRestocks: Math.floor(safeNonNeg(rawStats.totalManualRestocks, 0)),
     totalManualCollects: Math.floor(safeNonNeg(rawStats.totalManualCollects, 0)),
     totalGoldenCansClaimed: Math.floor(safeNonNeg(rawStats.totalGoldenCansClaimed, 0)),
@@ -303,6 +308,10 @@ export function sanitizeLoadedState(raw: unknown): GameState | null {
     ? obj.seenNewsIds.filter((x): x is string => typeof x === 'string')
     : [];
 
+  const claimedMilestoneIds = Array.isArray(obj.claimedMilestoneIds)
+    ? obj.claimedMilestoneIds.filter((x): x is string => typeof x === 'string')
+    : [];
+
   const feverRemainingSec = safeClamp(obj.feverRemainingSec, 0, 120, 0);
 
   const state: GameState = {
@@ -313,10 +322,13 @@ export function sanitizeLoadedState(raw: unknown): GameState | null {
     feverCharge: safeClamp(obj.feverCharge, 0, 100, 0),
     feverRemainingSec,
     superFeverActive: feverRemainingSec > 0 ? Boolean(obj.superFeverActive) : false,
+    vendComboCount: 0,
+    vendComboRemaining: 0,
     machines,
     selectedMachineId,
     globalUpgrades,
     seenNewsIds,
+    claimedMilestoneIds,
     unlockedDrinkIds: [],
     milestoneGrandReached: Boolean(obj.milestoneGrandReached),
     milestoneGrandDismissed: Boolean(obj.milestoneGrandDismissed),
@@ -420,7 +432,7 @@ function evaluateOffline(
       remainingStock = Math.max(0, machine.stock - sold);
     }
 
-    const gross = sold * metrics.avgPrice;
+    const gross = sold * metrics.avgPrice * (1 + metrics.jackpotChance);
     const restockedNeeded = Math.max(0, sold - machine.stock);
     const wholesaleCost = restockedNeeded * metrics.wholesalePerBottle;
     const netRevenue = Math.max(0, gross - wholesaleCost);

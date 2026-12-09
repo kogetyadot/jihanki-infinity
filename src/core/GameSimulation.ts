@@ -5,6 +5,7 @@ import {
   GLOBAL_UPGRADE_MAP,
   GRAND_GOAL_REVENUE,
   MACHINE_MODS,
+  MINI_MILESTONES,
   NEWS_BEATS,
   SITE_MAP,
   SITES,
@@ -152,7 +153,7 @@ export class GameSimulation {
   private stepSingle(dt: number): void {
     this.state.stats.playTimeSec += dt;
 
-    // 1. Fever timer
+    // 1. Fever timer & active vend combo decay
     if (this.state.feverRemainingSec > 0) {
       this.state.feverRemainingSec = Math.max(0, this.state.feverRemainingSec - dt);
       if (this.state.feverRemainingSec <= 0) {
@@ -160,6 +161,15 @@ export class GameSimulation {
       }
     } else if (this.state.superFeverActive) {
       this.state.superFeverActive = false;
+    }
+
+    if (this.state.vendComboRemaining > 0) {
+      this.state.vendComboRemaining = Math.max(0, this.state.vendComboRemaining - dt);
+      if (this.state.vendComboRemaining <= 0) {
+        this.state.vendComboCount = 0;
+      }
+    } else if (this.state.vendComboCount > 0) {
+      this.state.vendComboCount = 0;
     }
 
     // 2. Golden Can lifecycle
@@ -258,7 +268,8 @@ export class GameSimulation {
       this.soldVisualCooldowns.set(machine.id, nextCooldown);
 
       if (soldInt > 0) {
-        const revenue = soldInt * metrics.avgPrice;
+        const jackpot = metrics.jackpotChance > 0 && this.rng() < metrics.jackpotChance;
+        const revenue = soldInt * metrics.avgPrice * (jackpot ? 2 : 1);
         const directCash = revenue * metrics.autoCollectRatio;
         const hopperShare = revenue - directCash;
 
@@ -285,7 +296,7 @@ export class GameSimulation {
           this.state.feverCharge = Math.min(100, this.state.feverCharge + dt * 1.2);
         }
 
-        // Throttled visual event (<= 4/sec per machine)
+        // Dynamic visual throttle: accelerates into faster can waterfalls at higher sales/sec
         if (nextCooldown <= 0) {
           const drinkId = this.rng.pick(machine.slots);
           this.pendingEvents.push({
@@ -295,8 +306,11 @@ export class GameSimulation {
             count: soldInt,
             amount: revenue,
             isIc: metrics.autoCollectRatio >= 0.5,
+            manual: false,
+            jackpot,
           });
-          this.soldVisualCooldowns.set(machine.id, 0.25);
+          const cooldown = Math.max(0.08, 0.25 / Math.max(1, Math.log2(1 + metrics.salesPerSec)));
+          this.soldVisualCooldowns.set(machine.id, cooldown);
         }
       }
     }
@@ -310,6 +324,7 @@ export class GameSimulation {
       this.state.stats.peakRevenuePerSec = gm.totalRevenuePerSec;
     }
 
+    this.checkMiniMilestones();
     this.checkEraAndNews();
   }
 
@@ -324,10 +339,11 @@ export class GameSimulation {
     for (const machine of this.state.machines) {
       if (machine.stock > 0) continue;
       const metrics = computeMachineMetrics(this.state, machine);
-      if (metrics.wholesalePerBottle <= 0) continue;
+      if (metrics.autoRestockPerSec > 0) continue;
 
-      const noCash = this.state.cash < metrics.wholesalePerBottle;
-      const noUncollected = totalUncollected < metrics.wholesalePerBottle;
+      const minNeed = Math.max(1, metrics.wholesalePerBottle);
+      const noCash = this.state.cash < minNeed;
+      const noUncollected = totalUncollected < minNeed;
       const isGlobalStall = totalStock <= 0;
       const isActiveStall = machine.id === this.state.selectedMachineId;
 
@@ -470,6 +486,107 @@ export class GameSimulation {
     return { ok: true };
   }
 
+  private countTotalUpgrades(state: GameState = this.state): number {
+    const globalCount = Object.values(state.globalUpgrades).reduce((acc, lv) => acc + (lv || 0), 0);
+    const machineCount = state.machines.reduce(
+      (acc, m) =>
+        acc +
+        Object.values(m.mods).filter(Boolean).length +
+        (m.chassisTier === 'retro' ? 0 : 1),
+      0,
+    );
+    return globalCount + machineCount;
+  }
+
+  private checkMiniMilestones(): void {
+    const claimed = new Set(this.state.claimedMilestoneIds);
+    const totalUpgrades = this.countTotalUpgrades();
+    const siteCount = this.state.machines.length;
+
+    for (const ms of MINI_MILESTONES) {
+      if (claimed.has(ms.id)) continue;
+      let met = false;
+      switch (ms.metric) {
+        case 'sold':
+          met = this.state.stats.totalSold >= ms.target;
+          break;
+        case 'revenue':
+          met = this.state.stats.totalRevenue >= ms.target;
+          break;
+        case 'upgrades':
+          met = totalUpgrades >= ms.target;
+          break;
+        case 'sites':
+          met = siteCount >= ms.target;
+          break;
+      }
+      if (met) {
+        claimed.add(ms.id);
+        this.state.claimedMilestoneIds.push(ms.id);
+        this.state.cash += ms.rewardCash;
+        this.state.stats.totalRevenue += ms.rewardCash;
+        if (this.state.feverRemainingSec <= 0) {
+          this.state.feverCharge = Math.min(100, this.state.feverCharge + 35);
+        }
+        this.pendingEvents.push({
+          type: 'mini_milestone',
+          id: ms.id,
+          title: ms.title,
+          rewardCash: ms.rewardCash,
+        });
+      }
+    }
+  }
+
+  public vendInstant(machineId?: string): GameActionResult {
+    const machine = machineId ? this.getMachine(machineId) : this.getSelectedMachine();
+    if (!machine) {
+      return { ok: false, message: '自販機が見つかりません' };
+    }
+    if (machine.stock < 1) {
+      return this.restockMachine(machine.id);
+    }
+
+    const metrics = computeMachineMetrics(this.state, machine);
+    this.state.vendComboCount = Math.min(25, this.state.vendComboCount + 1);
+    this.state.vendComboRemaining = 3.0;
+    const comboMult = 1 + Math.min(1.5, (this.state.vendComboCount - 1) * 0.08);
+    const batch = Math.max(
+      1,
+      Math.min(Math.floor(machine.stock), Math.max(1, Math.ceil(metrics.salesPerSec * 0.35))),
+    );
+    const jackpot = metrics.jackpotChance > 0 && this.rng() < metrics.jackpotChance;
+    const revenue = batch * metrics.avgPrice * comboMult * (jackpot ? 2 : 1);
+
+    machine.stock = Math.max(0, machine.stock - batch);
+    this.state.cash += revenue;
+    machine.lifetimeSold += batch;
+    machine.lifetimeRevenue += revenue;
+    this.state.stats.totalSold += batch;
+    this.state.stats.totalRevenue += revenue;
+    this.state.stats.totalManualVends += 1;
+
+    if (this.state.feverRemainingSec <= 0) {
+      this.state.feverCharge = Math.min(100, this.state.feverCharge + 6);
+    }
+
+    this.pendingEvents.push({
+      type: 'sold',
+      machineId: machine.id,
+      drinkId: this.rng.pick(machine.slots),
+      count: batch,
+      amount: revenue,
+      isIc: metrics.autoCollectRatio >= 0.5,
+      manual: true,
+      combo: this.state.vendComboCount,
+      jackpot,
+    });
+
+    this.checkMiniMilestones();
+    this.checkEraAndNews();
+    return { ok: true };
+  }
+
   restockMachine(machineId: string, requestedAmount?: number): GameActionResult {
     const machine = this.getMachine(machineId);
     if (!machine) {
@@ -587,6 +704,7 @@ export class GameSimulation {
       machineId: machine.id,
       what: targetTier,
     });
+    this.checkMiniMilestones();
     this.checkEraAndNews();
     return { ok: true };
   }
@@ -615,6 +733,7 @@ export class GameSimulation {
       machineId: machine.id,
       what: modId,
     });
+    this.checkMiniMilestones();
     this.checkEraAndNews();
     return { ok: true };
   }
@@ -648,6 +767,7 @@ export class GameSimulation {
       upgradeId,
       level: nextLv,
     });
+    this.checkMiniMilestones();
     this.checkEraAndNews();
     return { ok: true };
   }
@@ -689,6 +809,7 @@ export class GameSimulation {
       siteId,
       machineId: machine.id,
     });
+    this.checkMiniMilestones();
     this.checkEraAndNews();
     return { ok: true };
   }
@@ -756,6 +877,7 @@ export class GameSimulation {
     this.state.goldenCan.cooldownSec = this.rng.range(minCd, maxCd);
 
     this.pendingEvents.push({ type: 'golden_can_claimed', amount: reward });
+    this.checkMiniMilestones();
     this.checkEraAndNews();
     return { ok: true };
   }
@@ -831,6 +953,7 @@ export class GameSimulation {
         state.machines[0].manualRestocks = 2;
         state.stats.totalSold = 8;
         state.stats.totalRevenue = 1200;
+        state.stats.totalManualVends = 4;
         state.stats.totalManualCollects = 2;
         state.stats.totalManualRestocks = 2;
         state.stats.playTimeSec = 18;
@@ -849,6 +972,7 @@ export class GameSimulation {
         state.machines[0].lifetimeRevenue = 2030;
         state.stats.totalSold = 14;
         state.stats.totalRevenue = 2030;
+        state.stats.totalManualVends = 6;
         state.stats.playTimeSec = 22;
         break;
       }
@@ -880,6 +1004,7 @@ export class GameSimulation {
         state.selectedMachineId = m2.id;
         state.stats.totalSold = 420;
         state.stats.totalRevenue = 92000;
+        state.stats.totalManualVends = 18;
         state.stats.playTimeSec = 115;
         break;
       }
@@ -941,6 +1066,7 @@ export class GameSimulation {
         state.selectedMachineId = m5.id;
         state.stats.totalSold = 24000;
         state.stats.totalRevenue = 28500000;
+        state.stats.totalManualVends = 42;
         state.stats.playTimeSec = 260;
         break;
       }
@@ -949,26 +1075,26 @@ export class GameSimulation {
         state.started = true;
         state.era = 5;
         state.cash = 350_000_000_000;
-        state.globalUpgrades.speedLoader = 8;
-        state.globalUpgrades.coldChain1 = 7;
-        state.globalUpgrades.partTimeRestock = 6;
-        state.globalUpgrades.bulkDiscount = 5;
-        state.globalUpgrades.keiVanRoute = 6;
-        state.globalUpgrades.icNetwork = 5;
+        state.globalUpgrades.speedLoader = 4;
+        state.globalUpgrades.coldChain1 = 4;
+        state.globalUpgrades.partTimeRestock = 3;
+        state.globalUpgrades.bulkDiscount = 3;
+        state.globalUpgrades.keiVanRoute = 3;
+        state.globalUpgrades.icNetwork = 3;
         state.globalUpgrades.smartChassisAccess = 1;
-        state.globalUpgrades.chillEngineering = 4;
-        state.globalUpgrades.megaWarehouse = 6;
-        state.globalUpgrades.ownBottlingPlant = 5;
+        state.globalUpgrades.chillEngineering = 2;
+        state.globalUpgrades.megaWarehouse = 2;
+        state.globalUpgrades.ownBottlingPlant = 2;
         state.globalUpgrades.multiChuteTech = 1;
-        state.globalUpgrades.craftBrandLaunch = 4;
-        state.globalUpgrades.droneSwarm = 6;
-        state.globalUpgrades.aiDemandForecast = 5;
+        state.globalUpgrades.craftBrandLaunch = 1;
+        state.globalUpgrades.droneSwarm = 1;
+        state.globalUpgrades.aiDemandForecast = 1;
         state.globalUpgrades.cyberRetrofit = 1;
-        state.globalUpgrades.orbitalLogistics = 5;
-        state.globalUpgrades.matterSynthesizer = 5;
-        state.globalUpgrades.quantumTeleport = 5;
+        state.globalUpgrades.orbitalLogistics = 1;
+        state.globalUpgrades.matterSynthesizer = 1;
+        state.globalUpgrades.quantumTeleport = 1;
         state.globalUpgrades.cosmicChassisUnlock = 1;
-        state.globalUpgrades.hyperFeverCore = 2;
+        state.globalUpgrades.hyperFeverCore = 1;
 
         const era5Slots: [DrinkId, DrinkId, DrinkId, DrinkId] = [
           'galaxy_drop',
@@ -1003,6 +1129,7 @@ export class GameSimulation {
         };
         state.stats.totalSold = 620000;
         state.stats.totalRevenue = 450_000_000_000;
+        state.stats.totalManualVends = 85;
         state.stats.playTimeSec = 580;
         break;
       }
@@ -1014,24 +1141,24 @@ export class GameSimulation {
         state.feverCharge = 100;
         state.feverRemainingSec = 0;
         state.superFeverActive = false;
-        state.globalUpgrades.speedLoader = 7;
-        state.globalUpgrades.coldChain1 = 6;
-        state.globalUpgrades.partTimeRestock = 6;
-        state.globalUpgrades.bulkDiscount = 5;
-        state.globalUpgrades.keiVanRoute = 5;
-        state.globalUpgrades.icNetwork = 5;
+        state.globalUpgrades.speedLoader = 5;
+        state.globalUpgrades.coldChain1 = 4;
+        state.globalUpgrades.partTimeRestock = 4;
+        state.globalUpgrades.bulkDiscount = 4;
+        state.globalUpgrades.keiVanRoute = 4;
+        state.globalUpgrades.icNetwork = 4;
         state.globalUpgrades.smartChassisAccess = 1;
-        state.globalUpgrades.chillEngineering = 4;
-        state.globalUpgrades.megaWarehouse = 5;
-        state.globalUpgrades.ownBottlingPlant = 4;
+        state.globalUpgrades.chillEngineering = 3;
+        state.globalUpgrades.megaWarehouse = 3;
+        state.globalUpgrades.ownBottlingPlant = 3;
         state.globalUpgrades.multiChuteTech = 1;
-        state.globalUpgrades.craftBrandLaunch = 3;
-        state.globalUpgrades.droneSwarm = 4;
-        state.globalUpgrades.aiDemandForecast = 3;
+        state.globalUpgrades.craftBrandLaunch = 2;
+        state.globalUpgrades.droneSwarm = 2;
+        state.globalUpgrades.aiDemandForecast = 2;
         state.globalUpgrades.cyberRetrofit = 1;
-        state.globalUpgrades.orbitalLogistics = 3;
-        state.globalUpgrades.matterSynthesizer = 3;
-        state.globalUpgrades.quantumTeleport = 3;
+        state.globalUpgrades.orbitalLogistics = 2;
+        state.globalUpgrades.matterSynthesizer = 1;
+        state.globalUpgrades.quantumTeleport = 1;
         state.globalUpgrades.cosmicChassisUnlock = 1;
 
         const m1 = addSiteMachine(
@@ -1054,6 +1181,7 @@ export class GameSimulation {
         state.selectedMachineId = m1.id;
         state.stats.totalSold = 510000;
         state.stats.totalRevenue = 380_000_000_000;
+        state.stats.totalManualVends = 72;
         state.stats.totalManualRestocks = 64;
         state.stats.totalManualCollects = 45;
         state.stats.playTimeSec = 540;
@@ -1076,6 +1204,19 @@ export class GameSimulation {
 
     state.era = computeAchievedEra(state);
     state.unlockedDrinkIds = DRINKS.filter((d) => d.era <= state.era).map((d) => d.id);
+    const totalUpg = this.countTotalUpgrades(state);
+    state.claimedMilestoneIds = MINI_MILESTONES.filter((ms) => {
+      switch (ms.metric) {
+        case 'sold':
+          return state.stats.totalSold >= ms.target;
+        case 'revenue':
+          return state.stats.totalRevenue >= ms.target;
+        case 'upgrades':
+          return totalUpg >= ms.target;
+        case 'sites':
+          return state.machines.length >= ms.target;
+      }
+    }).map((ms) => ms.id);
     this.replaceState(state, 42);
     this.state.stats.peakRevenuePerSec = Math.max(
       this.state.stats.peakRevenuePerSec,

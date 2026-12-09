@@ -83,7 +83,7 @@ async function run() {
     let summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
     assert(summary.started === true && summary.viewMode === 'machine', 'Game should transition to active machine view');
 
-    // Minute-1 progressive disclosure check: ONLY 3 dock buttons, no door-btn/fever/map/switcher/era-plate
+    // Minute-1 progressive disclosure check: 4 crisp dock buttons (vend/restock/collect/drawer), no door-btn/fever/map/switcher/era-plate
     const starterUiState = await page.evaluate(() => {
       const visibleDockButtons = Array.from(document.querySelectorAll('.jh-dock-console button')).filter(
         (b) => b.getBoundingClientRect().width > 0,
@@ -102,25 +102,27 @@ async function run() {
         guideStepText: document.querySelector('[data-role="guide-step"]')?.textContent?.trim() ?? '',
       };
     });
-    assert(starterUiState.visibleDockCount === 3, `Expected 3 starter dock buttons, got ${starterUiState.visibleDockCount}`);
+    assert(starterUiState.visibleDockCount === 4, `Expected 4 starter dock buttons, got ${starterUiState.visibleDockCount}`);
     assert(!starterUiState.hasDoorBtn, 'Separate door-btn must not exist');
     assert(starterUiState.feverHidden && starterUiState.mapHidden && starterUiState.switcherHidden && starterUiState.eraPlateHidden,
       `Starter HUD should hide advanced controls: ${JSON.stringify(starterUiState)}`);
     assert(starterUiState.guideStepText === 'STEP 1/3', `Expected STEP 1/3 guide, got "${starterUiState.guideStepText}"`);
-    console.log('✓ Minute-1 uncluttered 3-button dock & STEP 1/3 verified');
+    console.log('✓ Minute-1 uncluttered 4-button dock & STEP 1/3 verified');
 
-    // STEP 1 -> collect coins -> STEP 2
-    const cashBeforeCollect = summary.cash;
-    await page.locator('[data-role="collect-btn"]').click();
+    // STEP 1 -> tap ガコンと売る (vend-btn) -> direct cash earn & combo -> STEP 2
+    const cashBeforeVend = summary.cash;
+    await page.locator('[data-role="vend-btn"]').click();
+    await page.locator('[data-role="vend-btn"]').click();
     await page.waitForFunction(
       () => document.querySelector('[data-role="guide-step"]')?.textContent?.trim() === 'STEP 2/3',
       null,
       { timeout: 10_000 },
     );
     summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
-    assert(summary.cash > cashBeforeCollect, 'Step 1 collect should award hopper cash');
+    assert(summary.cash > cashBeforeVend, 'Step 1 vend-btn should immediately earn cash');
 
-    // STEP 2 -> hold restock-btn -> door opens, cans stock, then door auto-closes -> STEP 3
+    // STEP 2 -> hold free restock-btn -> door opens, cans stock for FREE (cash never drops), door auto-closes -> STEP 3
+    const cashBeforeRestock = summary.cash;
     const beforeStock = summary.selectedMachineStock;
     const restockBox = await page.locator('[data-role="restock-btn"]').boundingBox();
     assert(restockBox && restockBox.height >= 44, 'Restock button height >= 44px');
@@ -129,7 +131,7 @@ async function run() {
     await page.waitForFunction(
       () => {
         const s = window.__THREE_GAME_TEST_HOOKS__?.getStateSummary();
-        return Boolean(s && s.selectedMachineDoorOpen === true && s.selectedMachineStock >= 18);
+        return Boolean(s && s.selectedMachineDoorOpen === true && s.selectedMachineStock >= 20);
       },
       null,
       { timeout: 10_000 },
@@ -143,11 +145,14 @@ async function run() {
       { timeout: 12_000 },
     );
     summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
+    assert(summary.cash >= cashBeforeRestock, 'Free restock must NOT deduct player cash');
     assert(summary.selectedMachineStock > beforeStock || summary.selectedMachineStock >= summary.selectedMachineMaxStock,
       'Manual restock should fill cans cleanly');
-    console.log('✓ STEP 1 -> 2 -> 3 onboarding & door auto-close verified');
+    const quickBuyVisible = await page.locator('[data-role="quick-buy"]:not(.is-hidden)').count();
+    assert(quickBuyVisible === 1, '1-Tap Quick-Buy strip should appear at STEP 3/3');
+    console.log('✓ STEP 1 -> 2 -> 3 onboarding, free restock & 1-Tap Quick-Buy verified');
 
-    // STEP 3 -> Open curated 強化 drawer: expansion tab hidden, ZERO future-era spoilers, buy first mod
+    // STEP 3 -> Open curated 強化 drawer: expansion tab hidden, ZERO future-era spoilers, buy first mod and verify honest >= 1.5x revenue jump
     await page.locator('[data-role="drawer-btn"]').click();
     await page.waitForSelector('.jh-drawer.is-open', { state: 'visible', timeout: 5_000 });
     const drawerCheck = await page.evaluate(() => {
@@ -172,10 +177,10 @@ async function run() {
     summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
     assert(summary.selectedMachineModsCount === modsBefore + 1, 'ledCanopy mod should install');
     assert(
-      summary.machineRevenuePerSec > rateBefore,
-      `Revenue/s should grow after mod (before=${rateBefore}, after=${summary.machineRevenuePerSec}, stock=${summary.selectedMachineStock})`,
+      summary.machineRevenuePerSec >= rateBefore * 1.45,
+      `Honest math: ledCanopy (+55%) must visibly boost revenue/s (before=${rateBefore}, after=${summary.machineRevenuePerSec})`,
     );
-    console.log('✓ Curated spoiler-free Era 1 drawer & onboarding completion verified');
+    console.log('✓ Curated spoiler-free Era 1 drawer & honest +55% upgrade jump verified');
 
     // Verify rename works in 記録 tab
     await page.locator('[data-tab="archive"]').click();
@@ -190,7 +195,7 @@ async function run() {
 
     // Unlock Expansion + Fever + Multi-machine UI cleanly
     await page.evaluate(() => {
-      window.__THREE_GAME_TEST_HOOKS__.triggerAction('give-cash', 5000);
+      window.__THREE_GAME_TEST_HOOKS__.triggerAction('give-cash', 25000);
     });
     await page.waitForFunction(
       () => !document.querySelector('[data-tab="expansion"]')?.classList.contains('is-hidden'),
@@ -291,7 +296,7 @@ async function run() {
     await page.waitForTimeout(200);
     summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
     assert(
-      summary.viewMode === 'machine' && summary.era === 1 && summary.machinesCount === 1 && summary.cash === 440,
+      summary.viewMode === 'machine' && summary.era === 1 && summary.machinesCount === 1 && summary.cash === 120,
       `New Game should start fresh Era 1 state (got ${JSON.stringify(summary)})`,
     );
     console.log('✓ Title screen 最初から始める (New Game) flow verified');

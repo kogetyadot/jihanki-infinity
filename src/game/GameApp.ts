@@ -26,7 +26,17 @@ import { CameraRig } from '../systems/CameraRig';
 import { LightingRig } from '../systems/LightingRig';
 import { TweenManager } from '../systems/TweenManager';
 import { VfxSystem } from '../systems/VfxSystem';
-import type { GameState, GameVisualEvent, OfflineReport, SiteId, ViewMode } from '../types/game';
+import type {
+  ChassisTier,
+  GameState,
+  GameVisualEvent,
+  GlobalUpgradeId,
+  MachineModId,
+  OfflineReport,
+  QuickBuyCandidate,
+  SiteId,
+  ViewMode,
+} from '../types/game';
 import { formatYen } from '../utils/format';
 import { createSeededRandom, SeededRandom } from '../utils/random';
 import { GameUI, WorldAnchors2D } from '../ui/GameUI';
@@ -242,6 +252,36 @@ export class GameApp {
         this.vendingMachine.snapAnimations();
         this.drainAndHandleEvents();
         saveGame(st);
+        this.syncScene(0);
+        this.syncUiImmediate();
+      },
+      onVendInstant: () => {
+        void this.audio.unlock();
+        const machine = this.simulation.getSelectedMachine();
+        this.simulation.vendInstant(machine.id);
+        this.drainAndHandleEvents();
+        this.syncUiImmediate();
+      },
+      onQuickBuy: (cand: QuickBuyCandidate) => {
+        void this.audio.unlock();
+        const machineId = cand.machineId ?? this.simulation.getSelectedMachine().id;
+        if (cand.targetType === 'site') {
+          this.simulation.unlockSite(cand.id as SiteId);
+          this.viewMode = 'machine';
+          this.ui.closeDrawer();
+          this.ui.triggerSceneFade(180);
+          this.cameraRig.setFocusMode('machine', false);
+          this.lightingRig.snapNextEnvironment();
+          this.vendingMachine.snapAnimations();
+        } else if (cand.targetType === 'upgrade') {
+          this.simulation.buyGlobalUpgrade(cand.id as GlobalUpgradeId);
+        } else if (cand.targetType === 'mod') {
+          this.simulation.installMachineMod(machineId, cand.id as MachineModId);
+        } else if (cand.targetType === 'chassis') {
+          this.simulation.upgradeMachineChassis(machineId, cand.id as ChassisTier);
+        }
+        this.drainAndHandleEvents();
+        saveGame(this.simulation.getState());
         this.syncScene(0);
         this.syncUiImmediate();
       },
@@ -644,19 +684,40 @@ export class GameApp {
       case 'sold': {
         if (ev.machineId === selectedMachineId && this.viewMode !== 'map') {
           const drinkCol = DRINK_MAP[ev.drinkId]?.primaryColor ?? '#38bdf8';
+          const isJackpot = Boolean(ev.jackpot);
+          const isManual = Boolean(ev.manual);
+          const combo = ev.combo ?? 0;
+          const burst = isJackpot
+            ? 3
+            : isManual
+              ? Math.min(3, 1 + Math.floor(combo / 6))
+              : Math.min(4, Math.max(1, Math.ceil(Math.log10(Math.max(1, ev.count)))));
           this.vendingMachine.triggerVendDrop(ev.drinkId, ev.isIc);
-          this.livingWorld.onVendDrop(ev.drinkId, ev.isIc, anchors);
-          this.vfxSystem.emitVend(anchors.chuteAnchor, drinkCol, ev.isIc);
+          this.vendingMachine.triggerVendBounce(isJackpot ? 1.45 : isManual ? 1.15 : 0.75);
+          this.livingWorld.onVendDrop(ev.drinkId, ev.isIc, anchors, burst);
+          if (isJackpot) {
+            this.vfxSystem.emitJackpot(anchors.chuteAnchor);
+            this.cameraRig.addTrauma(0.18);
+          } else {
+            this.vfxSystem.emitSale(anchors.chuteAnchor, drinkCol, isManual ? Math.min(5, burst + 1) : burst);
+          }
           this.audio.playVendDrop(ev.isIc, state.era);
-          if (this.soldCalloutCooldown <= 0) {
-            this.soldCalloutCooldown = 0.55;
+          if (isJackpot || isManual || this.soldCalloutCooldown <= 0) {
+            if (!isManual && !isJackpot) {
+              this.soldCalloutCooldown = 0.42;
+            }
             const p = this.projectWorldToScreen(anchors.chuteAnchor, this.tempVecA);
             if (p.visible) {
+              const label = isJackpot
+                ? `★2倍当たり！+${formatYen(ev.amount)}`
+                : isManual && combo >= 2
+                  ? `${combo}コンボ！+${formatYen(ev.amount)}`
+                  : `+${formatYen(ev.amount)}${ev.isIc ? ' 自動入金' : ''}`;
               this.ui.showFloatingCallout(
-                `+${formatYen(ev.amount)}${ev.isIc ? ' 自動入金' : ''}`,
-                p.x,
-                p.y - 14,
-                'yen',
+                label,
+                p.x + (isManual ? (this.rng() - 0.5) * 44 : 0),
+                p.y - (isJackpot ? 28 : 14),
+                isJackpot ? 'gold' : isManual && combo >= 5 ? 'era' : 'yen',
               );
             }
           }
@@ -812,6 +873,15 @@ export class GameApp {
         this.ui.setMilestoneModalOpen(true);
         break;
       }
+      case 'mini_milestone': {
+        this.audio.playUpgrade();
+        this.vfxSystem.emitJackpot(anchors.topAnchor);
+        this.cameraRig.punchFov(3.5);
+        this.ui.showUnlockBanner(
+          `達成！${ev.title}（ごほうび +${formatYen(ev.rewardCash)}・極冷+35%）`,
+        );
+        break;
+      }
     }
   }
 
@@ -875,8 +945,17 @@ export class GameApp {
       );
       this.siteDiorama?.update(dt, this.elapsedSec, state.era, feverActive);
 
-      if (feverActive && dt > 0) {
-        this.vfxSystem.emitFever(anchors.topAnchor, dt);
+      if (dt > 0) {
+        if (feverActive) {
+          this.vfxSystem.emitFever(anchors.topAnchor, dt);
+        }
+        const hopperRatio = machine.uncollectedCash / Math.max(1, machineMetrics.hopperCapacity);
+        if (hopperRatio >= 0.75 && machine.uncollectedCash >= 1) {
+          this.vfxSystem.emitHopperOverflow(anchors.coinAnchor, dt);
+        }
+        if (machineMetrics.autoCollectRatio > 0 && machineMetrics.effectiveSalesPerSec > 0) {
+          this.vfxSystem.emitIcStream(anchors.coinAnchor, dt);
+        }
       }
     } else {
       this.networkMap.syncState(state, machine.siteId, this.hoveredMapSite, dt, this.elapsedSec);
@@ -1233,11 +1312,14 @@ export class GameApp {
       return;
     }
 
-    // 'door' or 'body' toggles the hinged front door for manual inspection
-    const nextOpen = !machine.doorOpen;
-    this.manualDoorInspect = nextOpen;
-    this.doorAutoCloseTimer = 0;
-    this.simulation.toggleDoor(machine.id, nextOpen);
+    // Tapping closed cabinet/door triggers tactile instant vend ("ガコンと売る！"); tapping open door closes it
+    if (machine.doorOpen && match.action === 'door') {
+      this.manualDoorInspect = false;
+      this.doorAutoCloseTimer = 0;
+      this.simulation.toggleDoor(machine.id, false);
+    } else {
+      this.simulation.vendInstant(machine.id);
+    }
     this.drainAndHandleEvents();
     this.syncUiImmediate();
   }
@@ -1268,12 +1350,19 @@ export class GameApp {
     const key = e.key.toLowerCase();
     const machine = this.simulation.getSelectedMachine();
 
-    if (key === ' ' || key === 'r') {
+    if (key === ' ') {
+      e.preventDefault();
+      void this.audio.unlock();
+      this.simulation.vendInstant(machine.id);
+      this.drainAndHandleEvents();
+      this.syncUiImmediate();
+    } else if (key === 'r') {
       e.preventDefault();
       void this.audio.unlock();
       if (!machine.doorOpen) this.simulation.toggleDoor(machine.id, true);
       this.simulation.restockMachine(machine.id);
       this.drainAndHandleEvents();
+      this.syncUiImmediate();
     } else if (key === 'c') {
       void this.audio.unlock();
       this.simulation.collectMachine(machine.id);

@@ -197,9 +197,30 @@ export interface GameSettings {
   reducedMotion: boolean;
 }
 
+export interface MiniMilestoneDef {
+  id: string;
+  title: string;
+  description: string;
+  metric: 'sold' | 'revenue' | 'upgrades' | 'sites';
+  target: number;
+  rewardCash: number;
+}
+
+export interface QuickBuyCandidate {
+  id: string;
+  targetType: 'site' | 'upgrade' | 'mod' | 'chassis';
+  label: string;
+  effectHint: string;
+  cost: number;
+  affordable: boolean;
+  progressRatio: number;
+  machineId?: string;
+}
+
 export interface GameStats {
   totalRevenue: number;
   totalSold: number;
+  totalManualVends: number;
   totalManualRestocks: number;
   totalManualCollects: number;
   totalGoldenCansClaimed: number;
@@ -216,10 +237,13 @@ export interface GameState {
   feverCharge: number; // 0..100
   feverRemainingSec: number;
   superFeverActive: boolean;
+  vendComboCount: number;
+  vendComboRemaining: number;
   machines: VendingMachineState[];
   selectedMachineId: string;
   globalUpgrades: Record<GlobalUpgradeId, number>;
   seenNewsIds: string[];
+  claimedMilestoneIds: string[];
   unlockedDrinkIds: DrinkId[];
   milestoneGrandReached: boolean;
   milestoneGrandDismissed: boolean;
@@ -241,10 +265,22 @@ export type GameActionResult = {
   message?: string;
 };
 
+export type ActionResult = GameActionResult;
+
 export type GameVisualEvent =
   | { type: 'door_toggled'; machineId: string; open: boolean }
   | { type: 'restocked'; machineId: string; added: number; spent: number; manual: boolean }
-  | { type: 'sold'; machineId: string; drinkId: DrinkId; count: number; amount: number; isIc: boolean }
+  | {
+      type: 'sold';
+      machineId: string;
+      drinkId: DrinkId;
+      count: number;
+      amount: number;
+      isIc: boolean;
+      manual?: boolean;
+      combo?: number;
+      jackpot?: boolean;
+    }
   | { type: 'collected'; machineId: string; amount: number; manual: boolean }
   | { type: 'upgraded_machine'; machineId: string; what: string }
   | { type: 'upgraded_global'; upgradeId: GlobalUpgradeId; level: number }
@@ -254,6 +290,7 @@ export type GameVisualEvent =
   | { type: 'golden_can_spawned' }
   | { type: 'golden_can_claimed'; amount: number }
   | { type: 'news'; beat: NewsBeatDef }
+  | { type: 'mini_milestone'; id: string; title: string; rewardCash: number }
   | { type: 'emergency_crate'; machineId: string; added: number }
   | { type: 'milestone_grand' };
 
@@ -269,6 +306,7 @@ export interface MachineMetrics {
   autoCollectRatio: number;
   masterTuneMultiplier: number;
   foundingLegendMultiplier: number;
+  jackpotChance: number;
 }
 
 export interface GlobalMetrics {
@@ -283,6 +321,7 @@ export interface GlobalMetrics {
   nextGoalTargetType: 'upgrade' | 'site' | 'mod' | 'era' | 'endless';
   nextGoalCost: number;
   nextGoalAffordable: boolean;
+  quickBuyCandidate: QuickBuyCandidate | null;
 }
 
 export interface RenderDiagnostics {

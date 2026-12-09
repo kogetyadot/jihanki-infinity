@@ -30,6 +30,8 @@ interface PedestrianAgent {
   happyDuration: number;
   walkCycle: number;
   hopHeight: number;
+  queueIndex: number;
+  phaseOffset: number;
   hasDrink: boolean;
   hasCrate: boolean;
   drinkColor: THREE.Color;
@@ -87,13 +89,15 @@ export interface LivingWorldUpdateParams {
   superFeverActive?: boolean;
 }
 
-const MAX_ACTORS = 9; // up to 7 pedestrians + 1 regular + 1 Kenji
-const MAX_FLYING_DRINKS = 18;
-const MAX_FLYING_COINS = 42;
-const MAX_DRONES = 3;
+const MAX_PEDESTRIANS = 36; // up to 36 customers (including site regular)
+const MAX_ACTORS = MAX_PEDESTRIANS + 1; // + 1 Kenji
+const MAX_FLYING_DRINKS = 64;
+const MAX_FLYING_COINS = 64;
+const MAX_DRONES = 8;
 
 const SHIRT_PALETTE = [
   0x2563eb, 0xe11d48, 0x059669, 0xd97706, 0x7c3aed, 0x0891b2, 0x475569,
+  0xdb2777, 0x16a34a, 0xea580c, 0x4f46e5,
 ];
 const HAIR_PALETTE = [0x1e1b18, 0x4a3525, 0x0f172a, 0x713f12, 0x334155];
 const PANTS_PALETTE = [0x1e293b, 0x334155, 0x3f3f46, 0x1e3a5f];
@@ -105,7 +109,7 @@ export class LivingWorld {
   private readonly materials: MaterialLibrary;
   private currentSite: SiteId = 'alley';
 
-  // Instanced Articulated Pedestrians (7 draw calls total for all 9 characters!)
+  // Instanced Articulated Pedestrians (7 draw calls total for all 37 characters!)
   private readonly headInst: THREE.InstancedMesh;
   private readonly hairInst: THREE.InstancedMesh;
   private readonly torsoInst: THREE.InstancedMesh;
@@ -121,7 +125,7 @@ export class LivingWorld {
   private kenjiWasActive = false;
   private keiVanWasActive = false;
 
-  // Delivery Drones (up to 3)
+  // Delivery Drones (up to 8)
   private readonly droneBodyInst: THREE.InstancedMesh;
   private readonly droneRotorInst: THREE.InstancedMesh;
   private readonly droneCrateInst: THREE.InstancedMesh;
@@ -143,6 +147,7 @@ export class LivingWorld {
   private readonly actors: PedestrianAgent[] = [];
   private readonly flyingDrinks: FlyingDrink[] = [];
   private readonly flyingCoins: FlyingCoin[] = [];
+  private readonly queuedBuyers: PedestrianAgent[] = [];
   private drinkCursor = 0;
   private coinCursor = 0;
 
@@ -150,6 +155,7 @@ export class LivingWorld {
   private readonly ownedMaterials: THREE.Material[] = [];
   private readonly dummy = new THREE.Object3D();
   private readonly tmpVec = new THREE.Vector3();
+  private readonly kenjiCrateColor = new THREE.Color(0x0ea5e9);
 
   constructor(materials: MaterialLibrary, rngSeed = 101) {
     this.materials = materials;
@@ -234,9 +240,18 @@ export class LivingWorld {
       const isKenji = i === MAX_ACTORS - 1;
       const isRegular = i === 0;
       const dir = i % 2 === 0 ? 1 : -1;
-      const slot = initialMidgroundSlots[i] ?? { x: -1.5, z: 1.25, yaw: Math.PI * 0.5, phase: 'walk_in' as const };
+      const fallbackRow = Math.floor(Math.max(0, i - initialMidgroundSlots.length) / 8);
+      const fallbackCol = Math.max(0, i - initialMidgroundSlots.length) % 8;
+      const fallbackX = -3.4 + fallbackCol * 0.96 + (fallbackRow % 2) * 0.35;
+      const fallbackZ = 2.15 + fallbackRow * 0.72;
+      const slot = initialMidgroundSlots[i] ?? {
+        x: fallbackX,
+        z: fallbackZ,
+        yaw: fallbackX < 0 ? Math.PI * 0.62 : -Math.PI * 0.62,
+        phase: 'walk_in' as const,
+      };
       this.actors.push({
-        active: i < 3,
+        active: i < 4,
         isRegular,
         isKenji,
         phase: isKenji ? 'walk_in' : slot.phase,
@@ -246,11 +261,13 @@ export class LivingWorld {
         targetX: isKenji ? -1.35 : this.rng.range(-0.45, 0.45),
         targetZ: isKenji ? 0.85 : 1.12 + this.rng.range(-0.06, 0.16),
         exitX: -dir * 4.9,
-        speed: isKenji ? 1.65 : this.rng.range(0.75, 1.15),
+        speed: isKenji ? 1.65 : this.rng.range(0.78, 1.18),
         timer: this.rng.range(0.4, 2.2),
         happyDuration: 0.24,
         walkCycle: this.rng.range(0, Math.PI * 2),
         hopHeight: 0.14,
+        queueIndex: -1,
+        phaseOffset: this.rng.range(0, Math.PI * 2),
         hasDrink: false,
         hasCrate: isKenji,
         drinkColor: new THREE.Color(DRINKS[0].primaryColor),
@@ -458,6 +475,7 @@ export class LivingWorld {
     ctrl: THREE.Vector3,
     end: THREE.Vector3,
     duration: number,
+    spinSpeed?: number,
   ): void {
     const slot = this.flyingDrinks[this.drinkCursor];
     this.drinkCursor = (this.drinkCursor + 1) % MAX_FLYING_DRINKS;
@@ -470,36 +488,93 @@ export class LivingWorld {
     slot.end.copy(end);
     slot.age = 0;
     slot.duration = duration;
-    slot.spinSpeed = this.rng.range(6, 12);
+    slot.spinSpeed = spinSpeed ?? this.rng.range(6, 12);
   }
 
-  onVendDrop(drinkId: DrinkId, _isIc: boolean, anchors: MachineWorldAnchors): void {
-    // Pick a pressing/browsing actor to receive the drink and perform Beat 2 joy hop
-    const buyer = this.actors.find(
+  onVendDrop(
+    drinkId: DrinkId,
+    isIc: boolean,
+    anchors: MachineWorldAnchors,
+    burstCount?: number,
+  ): void;
+  onVendDrop(
+    drinkId: DrinkId,
+    anchors: MachineWorldAnchors,
+    burstCount?: number,
+  ): void;
+  onVendDrop(
+    drinkId: DrinkId,
+    isIcOrAnchors: boolean | MachineWorldAnchors,
+    anchorsOrBurst?: MachineWorldAnchors | number,
+    maybeBurstCount?: number,
+  ): void {
+    const anchors =
+      typeof isIcOrAnchors === 'boolean'
+        ? (anchorsOrBurst as MachineWorldAnchors)
+        : isIcOrAnchors;
+    const rawBurst =
+      typeof isIcOrAnchors === 'boolean'
+        ? (maybeBurstCount ?? 1)
+        : typeof anchorsOrBurst === 'number'
+          ? anchorsOrBurst
+          : 1;
+    const count = Math.min(4, Math.max(1, Math.round(rawBurst)));
+    const drinkDef = DRINK_MAP[drinkId] ?? DRINKS[0];
+
+    // Pick a pressing/browsing actor to receive the primary drink and perform Beat 2 joy hop
+    const primaryBuyer = this.actors.find(
       (a) => a.active && !a.isKenji && (a.phase === 'press' || a.phase === 'browse'),
     );
-    const endPos = buyer
-      ? new THREE.Vector3(buyer.x, 0.72, buyer.z)
-      : new THREE.Vector3(
-          anchors.chuteAnchor.x + this.rng.range(-0.28, 0.28),
-          0.25,
-          anchors.chuteAnchor.z + 0.35,
-        );
-    const ctrl = new THREE.Vector3(
-      (anchors.chuteAnchor.x + endPos.x) * 0.5,
-      Math.max(anchors.chuteAnchor.y, endPos.y) + 0.42,
-      (anchors.chuteAnchor.z + endPos.z) * 0.5 + 0.18,
-    );
-    this.spawnDrinkArc(drinkId, anchors.chuteAnchor, ctrl, endPos, 0.38);
 
-    if (buyer) {
-      const drinkDef = DRINK_MAP[drinkId] ?? DRINKS[0];
-      buyer.phase = 'happy';
-      buyer.hasDrink = true;
-      buyer.drinkColor.set(drinkDef.primaryColor);
-      buyer.happyDuration = 0.24;
-      buyer.timer = 0.24;
-      buyer.hopHeight = 0.14;
+    for (let k = 0; k < count; k += 1) {
+      const isPrimary = k === 0;
+      const fanSpread = count > 1 ? (k / (count - 1) - 0.5) * 1.15 : 0;
+      const startPos = new THREE.Vector3(
+        anchors.chuteAnchor.x + (isPrimary ? 0 : this.rng.range(-0.14, 0.14)),
+        anchors.chuteAnchor.y + (isPrimary ? 0 : this.rng.range(-0.02, 0.06)),
+        anchors.chuteAnchor.z,
+      );
+
+      let endPos: THREE.Vector3;
+      if (isPrimary && primaryBuyer) {
+        endPos = new THREE.Vector3(primaryBuyer.x, 0.72, primaryBuyer.z);
+      } else {
+        const radialX =
+          fanSpread * this.rng.range(0.55, 0.95) + this.rng.range(-0.18, 0.18);
+        const forwardZ =
+          0.38 + (count > 1 ? 0.14 * k : 0) + this.rng.range(0.05, 0.34);
+        endPos = new THREE.Vector3(
+          anchors.chuteAnchor.x + radialX,
+          0.22 + this.rng.range(0, 0.18),
+          anchors.chuteAnchor.z + forwardZ,
+        );
+      }
+
+      const arcLift = isPrimary
+        ? 0.42
+        : 0.46 + k * 0.10 + this.rng.range(0.02, 0.16);
+      const ctrl = new THREE.Vector3(
+        (startPos.x + endPos.x) * 0.5 + fanSpread * 0.16,
+        Math.max(startPos.y, endPos.y) + arcLift,
+        (startPos.z + endPos.z) * 0.5 + 0.18 + (isPrimary ? 0 : 0.08),
+      );
+      const duration = isPrimary
+        ? 0.38
+        : 0.35 + k * 0.065 + this.rng.range(0.0, 0.07);
+      const spinSpeed = isPrimary
+        ? this.rng.range(7, 13)
+        : this.rng.range(10, 18) * (k % 2 === 0 ? 1 : -1);
+
+      this.spawnDrinkArc(drinkId, startPos, ctrl, endPos, duration, spinSpeed);
+    }
+
+    if (primaryBuyer) {
+      primaryBuyer.phase = 'happy';
+      primaryBuyer.hasDrink = true;
+      primaryBuyer.drinkColor.set(drinkDef.primaryColor);
+      primaryBuyer.happyDuration = 0.24;
+      primaryBuyer.timer = 0.24;
+      primaryBuyer.hopHeight = 0.14;
     }
   }
 
@@ -567,6 +642,55 @@ export class LivingWorld {
     this.syncAndUpdate(dt, elapsed, params, superFeverActive);
   }
 
+  private computeQueueSlot(
+    queueIdx: number,
+    walkway: LivingWorldUpdateParams['walkway'],
+    doorOpen: boolean,
+  ): { x: number; z: number } {
+    const baseZ = doorOpen ? Math.max(2.30, walkway.stopZ) : Math.max(1.18, walkway.stopZ);
+    const sx = walkway.stopX;
+    let qx: number;
+    let qz: number;
+
+    if (queueIdx === 0) {
+      qx = sx - 0.14;
+      qz = baseZ;
+    } else if (queueIdx === 1) {
+      qx = sx + 0.56;
+      qz = baseZ + 0.12;
+    } else if (queueIdx === 2) {
+      qx = sx + 1.24;
+      qz = baseZ + 0.34;
+    } else if (queueIdx === 3) {
+      qx = sx + 1.86;
+      qz = baseZ + 0.68;
+    } else if (queueIdx === 4) {
+      qx = sx + 2.36;
+      qz = baseZ + 1.14;
+    } else if (queueIdx <= 12) {
+      // Serpentine row 1 curving back across the front/right plaza (0.72m spacing)
+      const col = queueIdx - 5;
+      qx = sx + 1.76 - col * 0.72;
+      qz = baseZ + 1.50;
+    } else if (queueIdx <= 23) {
+      // Serpentine row 2 sweeping rightward
+      const col = queueIdx - 13;
+      qx = sx - 3.28 + col * 0.72;
+      qz = baseZ + 2.24;
+    } else {
+      // Outer row 3 sweeping leftward
+      const col = queueIdx - 24;
+      qx = sx + 3.56 - col * 0.72;
+      qz = baseZ + 2.98;
+    }
+
+    qx = THREE.MathUtils.clamp(qx, walkway.minX + 0.25, walkway.maxX - 0.25);
+    if (doorOpen && qx < 1.15 && qz < 2.25) {
+      qz = 2.30;
+    }
+    return { x: qx, z: qz };
+  }
+
   syncAndUpdate(
     dt: number,
     elapsed: number,
@@ -582,21 +706,36 @@ export class LivingWorld {
     const era = state.era;
 
     // -------------------------------------------------------------------------
-    // 1. PEDESTRIANS + REGULAR NPC + KENJI
+    // 1. PEDESTRIANS + REGULAR NPC + KENJI (Dynamic Crowd & Bottleneck #3 Queue)
     // -------------------------------------------------------------------------
-    const desiredPeds = Math.min(
-      MAX_ACTORS - 1,
-      3 +
-        Math.min(
-          5,
-          Math.floor(
-            era +
-              (metrics.effectiveSalesPerSec > 2 ? 1 : 0) +
-              (feverActive ? 1 : 0) +
-              (isSuperFever ? 1 : 0),
-          ),
-        ),
-    );
+    const salesRate = Math.max(0, metrics.salesPerSec);
+    let desiredPeds: number;
+    if (salesRate < 1) {
+      // Era 1 start: 4-6 relaxed pedestrians
+      desiredPeds = 4 + Math.min(2, Math.floor(salesRate * 2.5));
+    } else if (salesRate < 2) {
+      // Early ramp: 7-9 shoppers
+      desiredPeds = 7 + Math.min(2, Math.floor((salesRate - 1) * 3));
+    } else if (salesRate < 10) {
+      // Mid-game (salesPerSec >= 2): 10-18 lively shoppers
+      const t = (salesRate - 2) / 8;
+      desiredPeds = 10 + Math.round(t * 8);
+    } else {
+      // High-output (salesPerSec >= 10): 22-32 bustling customers
+      const extra = Math.min(10, Math.floor(Math.log2(salesRate / 10 + 1) * 4.5));
+      desiredPeds = 22 + extra;
+    }
+    if (era >= 4) {
+      desiredPeds = Math.max(desiredPeds, era === 5 ? 24 : 20);
+    }
+    if (feverActive) {
+      desiredPeds = Math.max(desiredPeds + 6, 24);
+    }
+    if (isSuperFever) {
+      desiredPeds = Math.max(desiredPeds + 6, 32);
+    }
+    desiredPeds = Math.min(MAX_PEDESTRIANS, Math.max(4, desiredPeds));
+
     const kenjiActive = (state.globalUpgrades.partTimeRestock ?? 0) >= 1;
     const doorOpen = params.machine.doorOpen;
     const doorClearZ = doorOpen ? 2.30 : walkway.stopZ;
@@ -606,13 +745,58 @@ export class LivingWorld {
 
     const superMult = isSuperFever ? 1.6 : 1.0;
 
+    // Activate/deactivate actors & collect active approaching/waiting buyers for Bottleneck #3 queue
+    this.queuedBuyers.length = 0;
     for (let i = 0; i < MAX_ACTORS; i += 1) {
       const a = this.actors[i];
+      const wasActive = a.active;
       if (a.isKenji) {
         a.active = kenjiActive;
       } else {
         a.active = i < desiredPeds;
       }
+      a.queueIndex = -1;
+      if (!a.active) continue;
+
+      if (!wasActive && !a.isKenji && elapsed > 0.05) {
+        const fromLeft = this.rng() > 0.5;
+        a.phase = 'walk_in';
+        a.hasDrink = false;
+        a.x = fromLeft ? walkway.minX : walkway.maxX;
+        a.z = (doorOpen ? Math.max(2.30, walkway.walkZ) : walkway.walkZ) + this.rng.range(-0.18, 0.28);
+        a.targetX = walkway.stopX + this.rng.range(-0.55, 0.55);
+        a.targetZ = doorClearZ + this.rng.range(-0.04, 0.22);
+        a.exitX = fromLeft ? walkway.maxX : walkway.minX;
+      }
+
+      if (!a.isKenji && (a.phase === 'walk_in' || a.phase === 'browse' || a.phase === 'press')) {
+        this.queuedBuyers.push(a);
+      }
+    }
+
+    // Bottleneck #3 Visual Queue: when active buyers exceed 4, arrange them in a readable curved queue
+    const queueActive = this.queuedBuyers.length > 4;
+    if (queueActive) {
+      const phaseRank = (p: PedestrianAgent['phase']) =>
+        p === 'press' ? 0 : p === 'browse' ? 1 : 2;
+      this.queuedBuyers.sort((u, v) => {
+        const pr = phaseRank(u.phase) - phaseRank(v.phase);
+        if (pr !== 0) return pr;
+        const du = Math.hypot(u.x - walkway.stopX, u.z - doorClearZ);
+        const dv = Math.hypot(v.x - walkway.stopX, v.z - doorClearZ);
+        return du - dv;
+      });
+      for (let q = 0; q < this.queuedBuyers.length; q += 1) {
+        const buyer = this.queuedBuyers[q];
+        buyer.queueIndex = q;
+        const slot = this.computeQueueSlot(q, walkway, doorOpen);
+        buyer.targetX = slot.x;
+        buyer.targetZ = slot.z;
+      }
+    }
+
+    for (let i = 0; i < MAX_ACTORS; i += 1) {
+      const a = this.actors[i];
       if (!a.active) continue;
 
       if (a.isKenji) {
@@ -641,7 +825,8 @@ export class LivingWorld {
         }
       } else {
         // Customer AI state machine (with DC-1 Super-Fever 1.6x boost & DC-2 3-beat purchase joy)
-        const speedMult = (feverActive ? 1.45 : 1.0) * superMult;
+        const rateBoost = salesRate >= 10 ? 1.35 : salesRate >= 2 ? 1.15 : 1.0;
+        const speedMult = (feverActive ? 1.45 : 1.0) * superMult * rateBoost;
         if (doorOpen && a.targetX < 1.15 && a.targetZ < 2.25 && a.phase === 'walk_in') {
           a.targetZ = 2.30;
         }
@@ -649,10 +834,10 @@ export class LivingWorld {
           const dx = a.targetX - a.x;
           const dz = a.targetZ - a.z;
           const dist = Math.hypot(dx, dz);
-          if (dist < 0.08) {
+          if (dist < 0.1) {
             a.phase = 'browse';
-            a.timer = this.rng.range(0.5, 1.15) / superMult;
-            a.yaw = Math.PI; // face machine (-Z)
+            a.timer = this.rng.range(0.45, 1.05) / (superMult * rateBoost);
+            a.yaw = Math.atan2(walkway.stopX - a.x, 0.35 - a.z);
           } else {
             const step = Math.min(dist, a.speed * speedMult * clampedDt);
             a.x += (dx / dist) * step;
@@ -664,13 +849,33 @@ export class LivingWorld {
           if (doorOpen && a.x < 1.15 && a.z < 2.25) {
             a.z = Math.min(2.30, a.z + 1.8 * clampedDt);
           }
-          a.timer -= clampedDt * speedMult;
-          a.yaw = Math.PI + Math.sin(elapsed * 2 + i) * 0.12;
-          if (a.timer <= 0) {
-            // Beat 1: 0.18s lean forward toward machine to press drink button
-            a.phase = 'press';
-            a.timer = 0.18;
-            a.yaw = Math.PI;
+          if (queueActive && a.queueIndex >= 0) {
+            // Smoothly step forward as queue advances
+            const dx = a.targetX - a.x;
+            const dz = a.targetZ - a.z;
+            const dist = Math.hypot(dx, dz);
+            if (dist > 0.14) {
+              const step = Math.min(dist, a.speed * speedMult * clampedDt);
+              a.x += (dx / dist) * step;
+              a.z += (dz / dist) * step;
+              a.yaw = Math.atan2(dx, dz);
+              a.walkCycle += clampedDt * a.speed * speedMult * 7.5;
+            } else {
+              a.yaw = Math.atan2(walkway.stopX - a.x, 0.35 - a.z) + Math.sin(elapsed * 2 + a.phaseOffset) * 0.10;
+            }
+          } else {
+            a.yaw = Math.PI + Math.sin(elapsed * 2 + i) * 0.12;
+          }
+
+          const canAdvanceToPress = !queueActive || a.queueIndex <= 2;
+          if (canAdvanceToPress) {
+            a.timer -= clampedDt * speedMult;
+            if (a.timer <= 0) {
+              // Beat 1: 0.18s lean forward toward machine to press drink button
+              a.phase = 'press';
+              a.timer = 0.18;
+              a.yaw = Math.PI;
+            }
           }
         } else if (a.phase === 'press') {
           a.timer -= clampedDt;
@@ -693,7 +898,7 @@ export class LivingWorld {
             // Beat 3: Walk away holding the mini can proudly
             a.phase = 'walk_out';
             a.targetX = a.exitX;
-            a.targetZ = (doorOpen ? Math.max(2.32, walkway.walkZ) : walkway.walkZ) + this.rng.range(-0.18, 0.18);
+            a.targetZ = (doorOpen ? Math.max(2.32, walkway.walkZ) : walkway.walkZ) + this.rng.range(-0.18, 0.24);
           }
         } else {
           const dx = a.targetX - a.x;
@@ -705,7 +910,7 @@ export class LivingWorld {
             a.phase = 'walk_in';
             a.hasDrink = false;
             a.x = fromLeft ? walkway.minX : walkway.maxX;
-            a.z = (doorOpen ? Math.max(2.30, walkway.walkZ) : walkway.walkZ) + this.rng.range(-0.16, 0.16);
+            a.z = (doorOpen ? Math.max(2.30, walkway.walkZ) : walkway.walkZ) + this.rng.range(-0.16, 0.26);
             a.targetX = walkway.stopX + this.rng.range(-0.62, 0.62);
             a.targetZ = doorClearZ + this.rng.range(-0.04, 0.20);
             if (doorOpen && a.targetX < 1.15 && a.targetZ < 2.25) {
@@ -723,7 +928,7 @@ export class LivingWorld {
       }
     }
 
-    // Enforce strict open-door swing clearance (z >= 2.25 OR x >= 1.15) & pairwise separation
+    // Enforce strict open-door swing clearance (z >= 2.25 OR x >= 1.15) & pairwise separation (>= 0.62m)
     const enforceDoorClearance = (a: PedestrianAgent) => {
       if (!doorOpen) return;
       if (a.isKenji) {
@@ -738,7 +943,7 @@ export class LivingWorld {
       }
     };
 
-    for (let pass = 0; pass < 2; pass += 1) {
+    for (let pass = 0; pass < 3; pass += 1) {
       for (let i = 0; i < MAX_ACTORS; i += 1) {
         const a = this.actors[i];
         if (!a.active) continue;
@@ -749,7 +954,7 @@ export class LivingWorld {
           const dx = b.x - a.x;
           const dz = b.z - a.z;
           const dist = Math.hypot(dx, dz);
-          const minSep = 0.72;
+          const minSep = 0.64;
           if (dist < minSep) {
             const nx = dist > 0.001 ? dx / dist : i % 2 === 0 ? 1 : -1;
             const nz = dist > 0.001 ? dz / dist : 0;
@@ -760,9 +965,9 @@ export class LivingWorld {
             b.z += nz * push;
           }
         }
-        enforceDoorClearance(a);
         a.x = THREE.MathUtils.clamp(a.x, walkway.minX, walkway.maxX);
         a.z = Math.max(0.75, a.z);
+        enforceDoorClearance(a);
       }
     }
 
@@ -787,6 +992,9 @@ export class LivingWorld {
           const downT = (progress - 0.55) / 0.45;
           hopY = Math.cos(downT * Math.PI * 0.5) * a.hopHeight;
         }
+      } else if (queueActive && a.queueIndex >= 1 && a.phase === 'browse') {
+        // Bottleneck #3: eager anticipation bounce while waiting in queue
+        hopY = Math.abs(Math.sin(elapsed * 6 + a.phaseOffset)) * 0.04;
       }
 
       // Beat 1: 0.18s lean forward toward machine (~0.16 rad pitch)
@@ -836,7 +1044,12 @@ export class LivingWorld {
       this.hairInst.setColorAt(idx, a.hairColor);
 
       // 4 Limbs (2 legs + 2 arms)
-      const isWalking = a.phase === 'walk_in' || a.phase === 'walk_out' || a.isKenji;
+      const isSteppingInQueue =
+        queueActive &&
+        a.phase === 'browse' &&
+        Math.hypot(a.targetX - a.x, a.targetZ - a.z) > 0.14;
+      const isWalking =
+        a.phase === 'walk_in' || a.phase === 'walk_out' || a.isKenji || isSteppingInQueue;
       const swing = isWalking ? Math.sin(a.walkCycle) * 0.55 : 0;
       const rightArmRx =
         a.phase === 'happy'
@@ -886,7 +1099,7 @@ export class LivingWorld {
         this.dummy.scale.setScalar(1.25);
         this.dummy.updateMatrix();
         this.propInst.setMatrixAt(propCount, this.dummy.matrix);
-        this.propInst.setColorAt(propCount, new THREE.Color(0x0ea5e9));
+        this.propInst.setColorAt(propCount, this.kenjiCrateColor);
         propCount += 1;
       }
 
@@ -985,28 +1198,48 @@ export class LivingWorld {
     this.keiVanWasActive = vanActive;
 
     // -------------------------------------------------------------------------
-    // 3. DELIVERY DRONES (y = 2.25..2.65, x = -0.8..1.2 inside camera frustum)
+    // 3. DELIVERY DRONES (8-drone squadron, y = 2.48..3.15 around machine roof)
     // -------------------------------------------------------------------------
     const droneLv = state.globalUpgrades.droneSwarm ?? 0;
-    const droneCount = droneLv > 0 ? Math.min(MAX_DRONES, 1 + Math.floor(droneLv / 2)) : 0;
+    const droneCount =
+      droneLv > 0 ? Math.min(MAX_DRONES, droneLv + (droneLv >= 5 ? 2 : 1)) : 0;
     this.droneBodyInst.count = droneCount;
     this.droneRotorInst.count = droneCount * 2;
     this.droneCrateInst.count = droneCount;
 
     if (droneCount > 0) {
-      const droneConfigs: Array<{ bx: number; ax: number; by: number; bz: number; phase: number; speed: number }> = [
-        { bx: -0.78, ax: 0.08, by: 2.52, bz: 0.14, phase: 0.0, speed: 1.1 },
-        { bx: 0.94, ax: 0.14, by: 2.58, bz: 0.10, phase: 1.9, speed: 1.0 },
-        { bx: 0.46, ax: 0.28, by: 2.66, bz: -0.20, phase: 0.8, speed: 0.95 },
+      const droneConfigs: Array<{
+        bx: number;
+        ax: number;
+        by: number;
+        bz: number;
+        az: number;
+        phase: number;
+        speed: number;
+        scale: number;
+      }> = [
+        { bx: -1.18, ax: 0.16, by: 2.18, bz: 0.24, az: 0.16, phase: 0.0, speed: 1.12, scale: 1.06 },
+        { bx: 1.24, ax: 0.18, by: 2.22, bz: 0.20, az: 0.16, phase: 1.9, speed: 1.02, scale: 1.06 },
+        { bx: -1.58, ax: 0.20, by: 1.96, bz: -0.18, az: 0.18, phase: 0.8, speed: 0.96, scale: 1.00 },
+        { bx: 1.62, ax: 0.20, by: 2.00, bz: -0.16, az: 0.18, phase: 2.7, speed: 1.18, scale: 1.00 },
+        { bx: -0.96, ax: 0.22, by: 2.44, bz: -0.24, az: 0.16, phase: 3.9, speed: 1.06, scale: 0.98 },
+        { bx: 1.04, ax: 0.22, by: 2.46, bz: -0.22, az: 0.16, phase: 5.1, speed: 1.24, scale: 0.98 },
+        { bx: -1.86, ax: 0.18, by: 2.34, bz: 0.14, az: 0.16, phase: 4.3, speed: 0.92, scale: 0.92 },
+        { bx: 1.92, ax: 0.18, by: 2.36, bz: 0.12, az: 0.16, phase: 1.3, speed: 1.15, scale: 0.92 },
       ];
+      const droneSpeedMult = isSuperFever ? 1.45 : feverActive ? 1.22 : 1.0;
       for (let d = 0; d < droneCount; d += 1) {
         const cfg = droneConfigs[d] ?? droneConfigs[0];
-        const t = elapsed * cfg.speed + cfg.phase;
-        const dx = THREE.MathUtils.clamp(cfg.bx + Math.sin(t) * cfg.ax, -0.8, 1.2);
-        const dy = THREE.MathUtils.clamp(cfg.by + Math.sin(elapsed * 2.0 + cfg.phase) * 0.06, 2.46, 2.76);
-        const dz = cfg.bz + Math.cos(t * 0.85) * 0.16;
-        const yaw = t * 0.45;
-        const droneScale = 1.12;
+        const t = elapsed * cfg.speed * droneSpeedMult + cfg.phase;
+        const dx = THREE.MathUtils.clamp(cfg.bx + Math.sin(t) * cfg.ax, -2.1, 2.15);
+        const dy = THREE.MathUtils.clamp(
+          cfg.by + Math.sin(elapsed * 2.1 + cfg.phase) * 0.055,
+          1.88,
+          2.54,
+        );
+        const dz = cfg.bz + Math.cos(t * 0.85) * cfg.az;
+        const yaw = t * 0.48;
+        const droneScale = cfg.scale;
 
         this.dummy.position.set(dx, dy, dz);
         this.dummy.rotation.set(0, yaw, 0);

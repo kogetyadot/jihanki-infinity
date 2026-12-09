@@ -17,7 +17,9 @@ import {
   GlobalMetrics,
   GlobalUpgradeId,
   MachineMetrics,
+  MachineModDef,
   MachineModId,
+  QuickBuyCandidate,
   VendingMachineState,
 } from '../types/game';
 
@@ -31,9 +33,9 @@ export function getGlobalUpgradeCost(id: GlobalUpgradeId, currentLevel: number):
 export function getModCost(machine: VendingMachineState, modId: MachineModId): number {
   const site = SITE_MAP[machine.siteId];
   const def = MACHINE_MOD_MAP[modId];
-  // Scale gently by site order so late sites match late income,
+  // Scale by site order so late sites match late income,
   // while Machine #1 (order === 1) remains 1.0x and always affordable to retrofit.
-  const orderScale = Math.pow(1.6, Math.max(0, site.order - 1));
+  const orderScale = Math.pow(6.5, Math.max(0, site.order - 1));
   return Math.round(def.baseCost * orderScale);
 }
 
@@ -41,7 +43,7 @@ export function getChassisUpgradeCost(machine: VendingMachineState, targetTier: 
   const site = SITE_MAP[machine.siteId];
   const def = CHASSIS_DEFS[targetTier];
   if (def.cost <= 0) return 0;
-  const orderScale = Math.pow(1.45, Math.max(0, site.order - 1));
+  const orderScale = Math.pow(4.0, Math.max(0, site.order - 1));
   return Math.round(def.cost * orderScale);
 }
 
@@ -81,15 +83,7 @@ export function computeMachineMaxStock(state: GameState, machine: VendingMachine
 export function getManualRestockBatch(state: GameState, machine: VendingMachineState): number {
   const maxStock = computeMachineMaxStock(state, machine);
   const speedLoader = state.globalUpgrades.speedLoader || 0;
-  const megaWarehouse = state.globalUpgrades.megaWarehouse || 0;
-  const extraCapacity = Math.max(0, maxStock - 24);
-  const batch =
-    4 +
-    2 * speedLoader +
-    6 * megaWarehouse +
-    Math.floor(extraCapacity * 0.18) +
-    (speedLoader > 0 ? Math.floor(maxStock * 0.05 * speedLoader) : 0);
-  return Math.max(4, batch);
+  return Math.max(8, Math.ceil(maxStock * 0.35) + 3 * speedLoader);
 }
 
 export const SUPER_FEVER_BONUS_MULTIPLIER = 1.5;
@@ -130,7 +124,7 @@ export function getMasterTuneMultiplier(state: GameState): number {
 export function getGoldenCanRewardMultiplierSec(state: GameState): number {
   const craft = state.globalUpgrades.craftBrandLaunch || 0;
   const hyper = state.globalUpgrades.hyperFeverCore || 0;
-  return 35 + 20 * craft + 15 * hyper;
+  return 20 + 10 * craft + 10 * hyper;
 }
 
 export function getGoldenCanCooldownRange(state: GameState): [number, number] {
@@ -141,7 +135,7 @@ export function getGoldenCanCooldownRange(state: GameState): [number, number] {
 
 export function computeAchievedEra(state: GameState): EraId {
   let era: EraId = state.era || 1;
-  if (state.machines.length >= 2 || state.stats.totalRevenue >= 4000) {
+  if (state.machines.length >= 2 || state.stats.totalRevenue >= 26000) {
     era = Math.max(era, 2) as EraId;
   }
   if (state.machines.length >= 4 || (state.globalUpgrades.ownBottlingPlant || 0) >= 1) {
@@ -173,62 +167,41 @@ export function computeMachineMetrics(
   const chassis = CHASSIS_DEFS[machine.chassisTier];
   const u = state.globalUpgrades;
 
-  // 1. Slot average base price & wholesale ratio
+  // 1. Slot average base price
   let priceSum = 0;
-  let wholesaleRatioSum = 0;
   for (const drinkId of machine.slots) {
     const d = DRINK_MAP[drinkId] ?? DRINK_MAP.coffee_black;
     priceSum += d.basePrice;
-    wholesaleRatioSum += d.wholesaleRatio;
   }
   const baseAvgPrice = priceSum / 4;
-  const avgWholesaleRatio = wholesaleRatioSum / 4;
 
-  // Global price/value multipliers (calibrated to work harmoniously with Drink Era jumps)
+  // Honest 1:1 Global Price Multipliers matching catalog.ts effectLabel
   const priceMult =
-    Math.pow(1.03, u.coldChain1 || 0) *
-    (1 + 0.025 * (u.icNetwork || 0)) *
-    ((u.smartChassisAccess || 0) >= 1 ? 1.06 : 1) *
-    Math.pow(1.045, u.ownBottlingPlant || 0) *
-    ((u.multiChuteTech || 0) >= 1 ? 1.08 : 1) *
-    Math.pow(1.045, u.craftBrandLaunch || 0) *
-    Math.pow(1.045, u.droneSwarm || 0) *
-    Math.pow(1.04, u.aiDemandForecast || 0) *
-    ((u.cyberRetrofit || 0) >= 1 ? 1.12 : 1) *
-    Math.pow(1.045, u.orbitalLogistics || 0) *
-    Math.pow(1.26, u.matterSynthesizer || 0) *
-    Math.pow(1.3, u.quantumTeleport || 0) *
-    ((u.cosmicChassisUnlock || 0) >= 1 ? 1.9 : 1) *
+    Math.pow(1.3, u.coldChain1 || 0) *
+    Math.pow(1.25, u.icNetwork || 0) *
+    Math.pow(1.8, u.ownBottlingPlant || 0) *
+    Math.pow(1.6, u.craftBrandLaunch || 0) *
+    Math.pow(2.0, u.aiDemandForecast || 0) *
+    Math.pow(2.8, u.matterSynthesizer || 0) *
     Math.pow(5.0, u.infiniteVendingLoop || 0);
 
   const avgPrice = baseAvgPrice * priceMult;
 
-  // 2. Wholesale cost per bottle (0 once ownBottlingPlant or matterSynthesizer >= 1)
-  let wholesalePerBottle = 0;
-  if ((u.ownBottlingPlant || 0) < 1 && (u.matterSynthesizer || 0) < 1) {
-    const bulkFactor = Math.pow(0.88, u.bulkDiscount || 0);
-    // Keep wholesale tied to base price * discount so coldChain margin gains feel great!
-    wholesalePerBottle = Math.max(1, Math.round(baseAvgPrice * avgWholesaleRatio * bulkFactor));
-  }
+  // 2. Restock is ALWAYS FREE from minute 1 (joyous refill + MasterTune x1.6!)
+  const wholesalePerBottle = 0;
 
-  // 3. Sales rate (cans/sec)
-  const effectiveTraffic = Math.pow(site.trafficMultiplier, 0.12);
-  const chassisMultMap: Record<ChassisTier, number> = {
-    retro: 1.0,
-    smart: 1.22,
-    twin: 1.55,
-    cyber: 2.15,
-    cosmic: 26.0,
-  };
-  const chassisMult = chassisMultMap[machine.chassisTier] ?? Math.pow(chassis.rateMultiplier, 0.45);
+  // Lucky 2x Jackpot chance (repurposed bulkDiscount -> ラッキー2倍当たりチャーム)
+  const jackpotChance = Math.min(0.9, 0.15 * (u.bulkDiscount || 0));
+
+  // 3. Honest 1:1 Sales rate (cans/sec) — zero hidden nerfs!
+  const effectiveTraffic = site.trafficMultiplier;
+  const chassisMult = chassis.rateMultiplier;
 
   let modMult = 1;
   let modHopper = 0;
   for (const mod of MACHINE_MODS) {
     if (machine.mods[mod.id]) {
-      modMult *= mod.id === 'quantumCore'
-        ? 4.4
-        : Math.pow(mod.rateMultiplier, 0.12);
+      modMult *= mod.rateMultiplier;
       modHopper += mod.hopperBonus;
     }
   }
@@ -237,23 +210,20 @@ export function computeMachineMetrics(
     ? (machine.index === 1 ? 2.5 : 1.0) * Math.pow(1.6, Math.max(0, state.era - 1))
     : 1.0;
 
+  // Honest 1:1 Global Speed Multipliers matching catalog.ts effectLabel
   const globalRateMult =
-    Math.pow(1.03, u.speedLoader || 0) *
-    Math.pow(1.035, u.keiVanRoute || 0) *
-    ((u.smartChassisAccess || 0) >= 1 ? 1.06 : 1) *
-    Math.pow(1.04, u.megaWarehouse || 0) *
-    ((u.multiChuteTech || 0) >= 1 ? 1.08 : 1) *
-    Math.pow(1.045, u.droneSwarm || 0) *
-    Math.pow(1.04, u.aiDemandForecast || 0) *
-    ((u.cyberRetrofit || 0) >= 1 ? 1.12 : 1) *
-    Math.pow(1.045, u.orbitalLogistics || 0) *
-    Math.pow(1.22, u.matterSynthesizer || 0) *
-    Math.pow(1.24, u.quantumTeleport || 0) *
-    ((u.cosmicChassisUnlock || 0) >= 1 ? 1.9 : 1);
-
-  // Price elasticity for luxury/cosmic drinks (> ¥500) prevents sudden 571x Era jumps
-  // while guaranteeing higher-priced drinks ALWAYS increase revenue/sec monotonically.
-  const luxuryElasticity = baseAvgPrice > 500 ? Math.pow(500 / baseAvgPrice, 0.65) : 1.0;
+    Math.pow(1.25, u.speedLoader || 0) *
+    Math.pow(1.2, u.partTimeRestock || 0) *
+    Math.pow(1.25, u.bulkDiscount || 0) *
+    Math.pow(1.45, u.keiVanRoute || 0) *
+    ((u.smartChassisAccess || 0) >= 1 ? 1.5 : 1) *
+    Math.pow(1.5, u.megaWarehouse || 0) *
+    ((u.multiChuteTech || 0) >= 1 ? 1.8 : 1) *
+    Math.pow(2.0, u.droneSwarm || 0) *
+    ((u.cyberRetrofit || 0) >= 1 ? 2.2 : 1) *
+    Math.pow(2.4, u.orbitalLogistics || 0) *
+    Math.pow(3.0, u.quantumTeleport || 0) *
+    ((u.cosmicChassisUnlock || 0) >= 1 ? 3.5 : 1);
 
   const masterTuneMultiplier =
     machine.masterTuneRemaining > 0 ? getMasterTuneMultiplier(state) : 1.0;
@@ -268,7 +238,6 @@ export function computeMachineMetrics(
     modMult *
     foundingLegendMultiplier *
     globalRateMult *
-    luxuryElasticity *
     masterTuneMultiplier *
     feverMult;
 
@@ -290,24 +259,24 @@ export function computeMachineMetrics(
       // Quantum teleportation keeps every machine supplied effortlessly
       autoRestockPerSec = Math.max(10000, salesPerSec * 4);
     } else {
-      const kenjiBase = 1.5 * (u.partTimeRestock || 0);
-      const siteScale = effectiveTraffic * chassisMult;
-      const vanBase = (u.keiVanRoute || 0) > 0 ? (3.5 + 1.1 * siteScale) * u.keiVanRoute : 0;
+      const kenjiBase = 2.0 * (u.partTimeRestock || 0);
+      const siteScale = effectiveTraffic * chassisMult * modMult;
+      const vanBase = (u.keiVanRoute || 0) > 0 ? (4.0 + 1.5 * siteScale) * u.keiVanRoute : 0;
       const warehouseBase =
-        (u.megaWarehouse || 0) > 0 ? (10 + 2.8 * siteScale) * u.megaWarehouse : 0;
+        (u.megaWarehouse || 0) > 0 ? (15 + 4.0 * siteScale) * u.megaWarehouse : 0;
       const droneBase =
-        ((u.droneSwarm || 0) > 0 ? (25 + 6 * siteScale) * u.droneSwarm : 0) +
-        (machine.mods.dronePad ? 18 + 3.5 * siteScale : 0);
+        ((u.droneSwarm || 0) > 0 ? (40 + 12 * siteScale) * u.droneSwarm : 0) +
+        (machine.mods.dronePad ? 25 + 6.0 * siteScale : 0);
       const synthBase =
-        (u.matterSynthesizer || 0) > 0 ? (120 + 20 * siteScale) * u.matterSynthesizer : 0;
+        (u.matterSynthesizer || 0) > 0 ? (200 + 40 * siteScale) * u.matterSynthesizer : 0;
 
       const restockMult =
-        Math.pow(1.45, u.keiVanRoute || 0) *
-        Math.pow(1.55, u.megaWarehouse || 0) *
-        Math.pow(1.85, u.droneSwarm || 0) *
-        Math.pow(1.9, u.orbitalLogistics || 0) *
-        (machine.mods.dronePad ? 2.2 : 1) *
-        (machine.mods.quantumCore ? 4.0 : 1);
+        Math.pow(1.65, u.keiVanRoute || 0) *
+        Math.pow(1.85, u.megaWarehouse || 0) *
+        Math.pow(2.4, u.droneSwarm || 0) *
+        Math.pow(2.6, u.orbitalLogistics || 0) *
+        (machine.mods.dronePad ? 3.5 : 1) *
+        (machine.mods.quantumCore ? 6.0 : 1);
 
       autoRestockPerSec = (kenjiBase + vanBase + warehouseBase + droneBase + synthBase) * restockMult;
     }
@@ -319,7 +288,7 @@ export function computeMachineMetrics(
     (machine.mods.icReader ? 0.6 : 0) + 0.2 * (u.icNetwork || 0),
   );
 
-  // 6. Effective sales & revenue
+  // 6. Effective sales & expected revenue (including 2x Lucky Jackpot expectation)
   let effectiveSalesPerSec = 0;
   if (machine.stock > 0 || autoRestockPerSec > 0) {
     if (machine.stock > 0) {
@@ -328,7 +297,7 @@ export function computeMachineMetrics(
       effectiveSalesPerSec = Math.min(salesPerSec, autoRestockPerSec);
     }
   }
-  const revenuePerSec = avgPrice * effectiveSalesPerSec;
+  const revenuePerSec = avgPrice * effectiveSalesPerSec * (1 + jackpotChance);
 
   // 7. Coin hopper capacity (scales smoothly so coin hopper doesn't unfairly bottleneck late eras)
   const baseHopper = 1500 + chassis.hopperBonus + modHopper;
@@ -347,13 +316,29 @@ export function computeMachineMetrics(
     autoCollectRatio,
     masterTuneMultiplier,
     foundingLegendMultiplier,
+    jackpotChance,
   };
 }
 
-interface NextGoalCandidate {
-  label: string;
-  targetType: GlobalMetrics['nextGoalTargetType'];
-  cost: number;
+function getModEffectHint(mod: MachineModDef): string {
+  switch (mod.id) {
+    case 'ledCanopy':
+      return '売れる速さ +55%';
+    case 'sideSignboard':
+      return '売れる速さ 1.65倍';
+    case 'icReader':
+      return '自動回収60%・速さ 1.8倍';
+    case 'dualChute':
+      return '売れる速さ 2.2倍';
+    case 'coolingUnit':
+      return '売れる速さ 2.4倍';
+    case 'legendPlaque':
+      return '売れる速さ 2倍＋記念強化';
+    case 'dronePad':
+      return 'ドローン補充・速さ 3.5倍';
+    case 'quantumCore':
+      return '容量+500・速さ 6倍';
+  }
 }
 
 export function computeGlobalMetrics(state: GameState): GlobalMetrics {
@@ -374,7 +359,7 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
     case 1:
       eraProgressRatio = Math.min(
         1,
-        Math.max(state.stats.totalRevenue / 4000, state.cash / 1600, state.machines.length >= 2 ? 1 : 0),
+        Math.max(state.stats.totalRevenue / 26000, state.cash / 19000, state.machines.length >= 2 ? 1 : 0),
       );
       break;
     case 2:
@@ -382,8 +367,8 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
         1,
         Math.max(
           (state.machines.length - 1) / 3,
-          state.cash / 350000,
-          state.stats.totalRevenue / 350000,
+          state.cash / 3000000,
+          state.stats.totalRevenue / 3000000,
         ),
       );
       break;
@@ -392,8 +377,8 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
         1,
         Math.max(
           (state.machines.length - 3) / 3,
-          state.cash / 22000000,
-          state.stats.totalRevenue / 48000000,
+          state.cash / 240000000,
+          state.stats.totalRevenue / 240000000,
         ),
       );
       break;
@@ -402,8 +387,8 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
         1,
         Math.max(
           (state.machines.length - 5) / 2,
-          state.cash / 1500000000,
-          state.stats.totalRevenue / 3000000000,
+          state.cash / 70000000000,
+          state.stats.totalRevenue / 70000000000,
         ),
       );
       break;
@@ -414,78 +399,106 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
 
   const grandGoalProgressRatio = Math.min(1, state.stats.totalRevenue / GRAND_GOAL_REVENUE);
 
-  // Recommend smartest next goal
-  const candidates: NextGoalCandidate[] = [];
+  // Recommend smartest next purchase for 1-Tap Quick-Buy & Top Goal Bar
+  const liquidCash = state.cash;
+  const candidates: QuickBuyCandidate[] = [];
 
-  // Next unowned site (show once nearby or after early progress)
+  const makeCandidate = (
+    item: Omit<QuickBuyCandidate, 'affordable' | 'progressRatio'>,
+  ): QuickBuyCandidate => ({
+    ...item,
+    affordable: liquidCash >= item.cost,
+    progressRatio: item.cost > 0 ? Math.min(1, liquidCash / item.cost) : 1,
+  });
+
+  // 1. Next unowned site (show once expansion feature is unlocked)
   const ownedSites = new Set(state.machines.map((m) => m.siteId));
   const nextSite = SITES.find((s) => !ownedSites.has(s.id));
   if (nextSite && isExpansionFeatureUnlocked(state)) {
-    candidates.push({
-      label: `${nextSite.order}台目「${nextSite.name}」を出店`,
-      targetType: 'site',
-      cost: nextSite.unlockCost,
-    });
+    candidates.push(
+      makeCandidate({
+        id: nextSite.id,
+        targetType: 'site',
+        label: `${nextSite.order}台目「${nextSite.name}」を出店`,
+        effectHint: `来客 ${nextSite.trafficMultiplier}倍`,
+        cost: nextSite.unlockCost,
+      }),
+    );
   }
 
-  // Available global upgrades
+  // 2. Available global upgrades
   for (const upg of GLOBAL_UPGRADES) {
     const lv = state.globalUpgrades[upg.id] || 0;
     if (lv >= upg.maxLevel) continue;
     if (upg.era > state.era) continue;
     if (upg.requiresUpgrade && (state.globalUpgrades[upg.requiresUpgrade] || 0) < 1) continue;
-    // Skip endless loop unless other milestones are well underway
     if (upg.id === 'infiniteVendingLoop' && candidates.length > 0 && state.stats.totalRevenue < GRAND_GOAL_REVENUE) {
       continue;
     }
-    candidates.push({
-      label: lv > 0 ? `${upg.name} (Lv.${lv + 1})` : upg.name,
-      targetType: 'upgrade',
-      cost: getGlobalUpgradeCost(upg.id, lv),
-    });
+    candidates.push(
+      makeCandidate({
+        id: upg.id,
+        targetType: 'upgrade',
+        label: lv > 0 ? `${upg.name} (Lv.${lv + 1})` : upg.name,
+        effectHint: upg.effectLabel,
+        cost: getGlobalUpgradeCost(upg.id, lv),
+      }),
+    );
   }
 
-  // Selected machine mods and chassis
+  // 3. Selected machine chassis & mods
   const selected =
     state.machines.find((m) => m.id === state.selectedMachineId) ?? state.machines[0];
   if (selected) {
     const currentChassisIdx = CHASSIS_ORDER.indexOf(selected.chassisTier);
     const nextTier = CHASSIS_ORDER[currentChassisIdx + 1];
     if (nextTier && isChassisUnlockedInTech(state, nextTier)) {
-      candidates.push({
-        label: `本体を「${CHASSIS_DEFS[nextTier].name}」へ`,
-        targetType: 'mod',
-        cost: getChassisUpgradeCost(selected, nextTier),
-      });
+      const def = CHASSIS_DEFS[nextTier];
+      candidates.push(
+        makeCandidate({
+          id: nextTier,
+          targetType: 'chassis',
+          label: `本体を「${def.name}」へ`,
+          effectHint: `売れる速さ ${def.rateMultiplier}倍`,
+          cost: getChassisUpgradeCost(selected, nextTier),
+          machineId: selected.id,
+        }),
+      );
     }
     for (const mod of MACHINE_MODS) {
       if (!selected.mods[mod.id] && isModUnlocked(state, mod.id)) {
-        candidates.push({
-          label: mod.name,
-          targetType: 'mod',
-          cost: getModCost(selected, mod.id),
-        });
+        candidates.push(
+          makeCandidate({
+            id: mod.id,
+            targetType: 'mod',
+            label: mod.name,
+            effectHint: getModEffectHint(mod),
+            cost: getModCost(selected, mod.id),
+            machineId: selected.id,
+          }),
+        );
       }
     }
   }
 
   if (candidates.length === 0 && nextSite) {
-    candidates.push({
-      label: `${nextSite.order}台目「${nextSite.name}」を出店`,
-      targetType: 'site',
-      cost: nextSite.unlockCost,
-    });
+    candidates.push(
+      makeCandidate({
+        id: nextSite.id,
+        targetType: 'site',
+        label: `${nextSite.order}台目「${nextSite.name}」を出店`,
+        effectHint: `来客 ${nextSite.trafficMultiplier}倍`,
+        cost: nextSite.unlockCost,
+      }),
+    );
   }
 
   candidates.sort((a, b) => a.cost - b.cost);
 
-  const liquidCash = state.cash;
-  let chosen: NextGoalCandidate | undefined;
-
-  // Prefer the best affordable site or milestone, otherwise cheapest upcoming target
-  const affordable = candidates.filter((c) => c.cost <= liquidCash);
+  let chosen: QuickBuyCandidate | null = null;
+  const affordable = candidates.filter((c) => c.affordable);
   if (affordable.length > 0) {
-    // Prioritize unlocking a new site if affordable, otherwise highest-impact affordable item
+    // Prioritize unlocking a new site if affordable, otherwise highest-impact affordable upgrade/mod
     chosen = affordable.find((c) => c.targetType === 'site') ?? affordable[affordable.length - 1];
   } else if (candidates.length > 0) {
     chosen = candidates[0];
@@ -505,10 +518,18 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
         nextGoalTargetType: 'era',
         nextGoalCost: GRAND_GOAL_REVENUE,
         nextGoalAffordable: false,
+        quickBuyCandidate: null,
       };
     }
     const loopLv = state.globalUpgrades.infiniteVendingLoop || 0;
     const loopCost = getGlobalUpgradeCost('infiniteVendingLoop', loopLv);
+    const loopCandidate = makeCandidate({
+      id: 'infiniteVendingLoop',
+      targetType: 'upgrade',
+      label: `宇宙ぐるっと無限チェーン (Lv.${loopLv + 1})`,
+      effectHint: '全売上さらに 5倍',
+      cost: loopCost,
+    });
     return {
       totalRevenuePerSec,
       totalSalesPerSec,
@@ -517,12 +538,16 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
       superFeverActive,
       eraProgressRatio,
       grandGoalProgressRatio,
-      nextGoalLabel: `宇宙ぐるっと無限チェーン (Lv.${loopLv + 1})`,
+      nextGoalLabel: loopCandidate.label,
       nextGoalTargetType: 'endless',
       nextGoalCost: loopCost,
-      nextGoalAffordable: liquidCash >= loopCost,
+      nextGoalAffordable: loopCandidate.affordable,
+      quickBuyCandidate: loopCandidate,
     };
   }
+
+  const nextGoalTargetType: GlobalMetrics['nextGoalTargetType'] =
+    chosen.targetType === 'chassis' ? 'mod' : chosen.targetType;
 
   return {
     totalRevenuePerSec,
@@ -533,22 +558,23 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
     eraProgressRatio,
     grandGoalProgressRatio,
     nextGoalLabel: chosen.label,
-    nextGoalTargetType: chosen.targetType,
+    nextGoalTargetType,
     nextGoalCost: chosen.cost,
-    nextGoalAffordable: liquidCash >= chosen.cost,
+    nextGoalAffordable: chosen.affordable,
+    quickBuyCandidate: chosen,
   };
 }
 
 /**
  * First-minute onboarding step:
- * 1: Collect gleaming coins from coin hopper
- * 2: Tap "補充する" to restock & taste speed bonus
- * 3: Buy first upgrade in the "強化" menu
+ * 1: Tap "ガコンと売る！" to vend drinks directly
+ * 2: Tap "無料補充" to refill & activate x1.6 MasterTune bonus
+ * 3: Buy first upgrade via Quick-Buy or Upgrade menu
  * 0: Done (or Era 2+ / >= 2 machines)
  */
 export function getOnboardingStep(state: GameState): 0 | 1 | 2 | 3 {
   if (state.era >= 2 || state.machines.length >= 2) return 0;
-  if (state.stats.totalManualCollects < 1) return 1;
+  if (state.stats.totalManualVends < 1) return 1;
   if (state.stats.totalManualRestocks < 1) return 2;
   const totalUpgrades =
     Object.values(state.globalUpgrades).reduce((acc, lv) => acc + (lv || 0), 0) +

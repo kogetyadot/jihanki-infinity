@@ -40,6 +40,7 @@ import type {
   MachineModId,
   NewsBeatDef,
   OfflineReport,
+  QuickBuyCandidate,
   SiteId,
   VendingMachineState,
   ViewMode,
@@ -50,6 +51,8 @@ import { ICON, IconName, MILESTONE_FALLBACK_SVG, renderDrinkSvg, TITLE_LOGO_SVG 
 export interface GameUICallbacks {
   onStartGame(): void;
   onStartNewGame(): void;
+  onVendInstant(): void;
+  onQuickBuy(candidate: QuickBuyCandidate): void;
   onRestockStart(): void;
   onRestockTick(): void;
   onRestockEnd(): void;
@@ -254,6 +257,16 @@ export class GameUI {
   private readonly switchMasterBadge: HTMLSpanElement;
   private readonly switchStatsEl: HTMLSpanElement;
   private readonly soloBonusEl: HTMLDivElement;
+  private readonly quickStripEl: HTMLDivElement;
+  private readonly quickBuyBtn: HTMLButtonElement;
+  private readonly quickBuyTitleEl: HTMLSpanElement;
+  private readonly quickBuyEffectEl: HTMLSpanElement;
+  private readonly quickBuyCtaEl: HTMLSpanElement;
+  private readonly quickBuyFillEl: HTMLDivElement;
+  private readonly vendBtn: HTMLButtonElement;
+  private readonly vendTitleEl: HTMLSpanElement;
+  private readonly vendComboEl: HTMLSpanElement;
+  private readonly vendSubEl: HTMLSpanElement;
   private readonly restockBtn: HTMLButtonElement;
   private readonly restockSubEl: HTMLSpanElement;
   private readonly restockFillEl: HTMLDivElement;
@@ -590,18 +603,16 @@ export class GameUI {
         <button type="button" class="jh-btn jh-btn--steel jh-switch-arrow" data-role="next-machine" aria-label="次の自販機">${ICON.chevronRight}</button>
       </div>
       <div class="jh-solo-bonus is-hidden jh-num" data-role="solo-bonus"></div>
-      <div class="jh-dock-console">
-        <button type="button" class="jh-btn jh-btn--crimson jh-dock-btn jh-dock-btn--restock" data-role="restock-btn">
-          <span class="jh-dock-main-row">${ICON.crate}<span>補充する</span></span>
-          <span class="jh-dock-sub-row jh-num" data-role="restock-sub">在庫 10/24</span>
-          <div class="jh-dock-gauge"><div class="jh-dock-gauge-fill" data-role="restock-fill"></div></div>
+      <div class="jh-quick-strip is-hidden" data-role="quick-strip">
+        <button type="button" class="jh-quick-buy is-hidden" data-role="quick-buy">
+          <span class="jh-quick-buy-left">
+            <span class="jh-quick-buy-title" data-role="quick-buy-title">LEDライト看板をつける</span>
+            <span class="jh-quick-buy-effect" data-role="quick-buy-effect">売れる速さ +55%</span>
+          </span>
+          <span class="jh-quick-buy-cta jh-num" data-role="quick-buy-cta">¥160</span>
+          <div class="jh-quick-buy-bar"><div class="jh-quick-buy-fill" data-role="quick-buy-fill"></div></div>
         </button>
-        <button type="button" class="jh-btn jh-btn--gold jh-dock-btn jh-dock-btn--collect" data-role="collect-btn">
-          <span class="jh-dock-main-row">${ICON.coin}<span>売上を回収</span></span>
-          <span class="jh-dock-sub-row jh-num" data-role="collect-sub">¥0</span>
-          <div class="jh-dock-gauge"><div class="jh-dock-gauge-fill" data-role="collect-fill"></div></div>
-        </button>
-        <button type="button" class="jh-btn jh-btn--cyan jh-dock-btn jh-dock-btn--fever is-hidden" data-role="fever-btn">
+        <button type="button" class="jh-btn jh-btn--cyan jh-fever-trigger is-hidden" data-role="fever-btn">
           <span class="jh-dock-main-row">
             ${ICON.snowflake}
             <span class="jh-label-full" data-role="fever-full">極冷ブースト</span>
@@ -610,10 +621,30 @@ export class GameUI {
           <span class="jh-dock-sub-row jh-num" data-role="fever-sub">ゲージ 0%</span>
           <div class="jh-dock-gauge"><div class="jh-dock-gauge-fill" data-role="fever-fill"></div></div>
         </button>
+      </div>
+      <div class="jh-dock-console">
+        <button type="button" class="jh-btn jh-btn--crimson jh-dock-btn jh-dock-btn--vend" data-role="vend-btn">
+          <span class="jh-dock-main-row">
+            ${ICON.can}
+            <span data-role="vend-title">ガコンと売る</span>
+            <span class="jh-combo-badge is-hidden jh-num" data-role="vend-combo">×1.2</span>
+          </span>
+          <span class="jh-dock-sub-row jh-num" data-role="vend-sub">タップで即売上！</span>
+        </button>
+        <button type="button" class="jh-btn jh-btn--cyan jh-dock-btn jh-dock-btn--restock" data-role="restock-btn">
+          <span class="jh-dock-main-row">${ICON.crate}<span>無料補充</span></span>
+          <span class="jh-dock-sub-row jh-num" data-role="restock-sub">在庫 18/24 • 無料</span>
+          <div class="jh-dock-gauge"><div class="jh-dock-gauge-fill" data-role="restock-fill"></div></div>
+        </button>
+        <button type="button" class="jh-btn jh-btn--gold jh-dock-btn jh-dock-btn--collect" data-role="collect-btn">
+          <span class="jh-dock-main-row">${ICON.coin}<span>売上を回収</span></span>
+          <span class="jh-dock-sub-row jh-num" data-role="collect-sub">¥0</span>
+          <div class="jh-dock-gauge"><div class="jh-dock-gauge-fill" data-role="collect-fill"></div></div>
+        </button>
         <button type="button" class="jh-btn jh-dock-btn" data-role="drawer-btn">
           <span class="jh-pip is-hidden" data-role="drawer-pip"></span>
           <span class="jh-dock-main-row">${ICON.wrench}<span>強化する</span></span>
-          <span class="jh-dock-sub-row" data-role="drawer-sub">自販機・自動化</span>
+          <span class="jh-dock-sub-row" data-role="drawer-sub">改造・自動化</span>
         </button>
       </div>
     `;
@@ -628,6 +659,16 @@ export class GameUI {
     this.switchMasterBadge = this.dockWrap.querySelector('[data-role="switch-master"]') as HTMLSpanElement;
     this.switchStatsEl = this.dockWrap.querySelector('[data-role="switch-stats"]') as HTMLSpanElement;
     this.soloBonusEl = this.dockWrap.querySelector('[data-role="solo-bonus"]') as HTMLDivElement;
+    this.quickStripEl = this.dockWrap.querySelector('[data-role="quick-strip"]') as HTMLDivElement;
+    this.quickBuyBtn = this.dockWrap.querySelector('[data-role="quick-buy"]') as HTMLButtonElement;
+    this.quickBuyTitleEl = this.dockWrap.querySelector('[data-role="quick-buy-title"]') as HTMLSpanElement;
+    this.quickBuyEffectEl = this.dockWrap.querySelector('[data-role="quick-buy-effect"]') as HTMLSpanElement;
+    this.quickBuyCtaEl = this.dockWrap.querySelector('[data-role="quick-buy-cta"]') as HTMLSpanElement;
+    this.quickBuyFillEl = this.dockWrap.querySelector('[data-role="quick-buy-fill"]') as HTMLDivElement;
+    this.vendBtn = this.dockWrap.querySelector('[data-role="vend-btn"]') as HTMLButtonElement;
+    this.vendTitleEl = this.dockWrap.querySelector('[data-role="vend-title"]') as HTMLSpanElement;
+    this.vendComboEl = this.dockWrap.querySelector('[data-role="vend-combo"]') as HTMLSpanElement;
+    this.vendSubEl = this.dockWrap.querySelector('[data-role="vend-sub"]') as HTMLSpanElement;
     this.restockBtn = this.dockWrap.querySelector('[data-role="restock-btn"]') as HTMLButtonElement;
     this.restockSubEl = this.dockWrap.querySelector('[data-role="restock-sub"]') as HTMLSpanElement;
     this.restockFillEl = this.dockWrap.querySelector('[data-role="restock-fill"]') as HTMLDivElement;
@@ -983,6 +1024,26 @@ export class GameUI {
       }
     });
 
+    // Instant Vend Hero Button (no 150ms block so rapid tapping feels super snappy!)
+    this.vendBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onVendInstant();
+    });
+
+    // 1-Tap Quick-Buy Button (no drawer needed!)
+    this.quickBuyBtn.addEventListener('click', (e) => {
+      if (!this.allowClick('quick-buy', e)) return;
+      const cand = this.lastGlobalMetrics?.quickBuyCandidate;
+      if (cand && cand.affordable) {
+        this.callbacks.onUiHoverOrClick();
+        this.callbacks.onQuickBuy(cand);
+      } else {
+        this.callbacks.onUiHoverOrClick();
+        if (cand?.targetType === 'site') this.openDrawer('expansion');
+        else this.openDrawer('machine');
+      }
+    });
+
     // Guide pill & Bottom Dock Pushbuttons
     this.guideBtn.addEventListener('click', (e) => {
       if (!this.allowClick('guide-btn', e)) return;
@@ -990,7 +1051,7 @@ export class GameUI {
       if (!this.lastState) return;
       const step = getOnboardingStep(this.lastState);
       if (step === 1) {
-        this.callbacks.onCollectCoins();
+        this.callbacks.onVendInstant();
       } else if (step === 2) {
         const machine = this.getSelectedMachine(this.lastState);
         if (!machine.doorOpen) {
@@ -998,7 +1059,12 @@ export class GameUI {
           window.setTimeout(() => this.callbacks.onRestockEnd(), 220);
         }
       } else if (step === 3) {
-        this.openDrawer('machine');
+        const cand = this.lastGlobalMetrics?.quickBuyCandidate;
+        if (cand && cand.affordable) {
+          this.callbacks.onQuickBuy(cand);
+        } else {
+          this.openDrawer('machine');
+        }
       }
     });
     this.collectBtn.addEventListener('click', (e) => {
@@ -1409,10 +1475,10 @@ export class GameUI {
       this.setText('guideStep', this.guideStepEl, `STEP ${step}/3`);
       const guideMsg =
         step === 1
-          ? 'まずは「売上を回収」を押してお金を集めよう！'
+          ? '「ガコンと売る」か自販機をタップして売ろう！'
           : step === 2
-            ? 'つぎは「補充する」でドリンクを入れてみよう！'
-            : '「強化する」を開いて最初のパワーアップを買おう！';
+            ? '「無料補充」で満タン＆売上×1.6倍ボーナス！'
+            : '下の「すぐ買う」で最初のパワーアップを買おう！';
       this.setText('guideText', this.guideTextEl, guideMsg);
     } else {
       this.guideBtn.classList.add('is-hidden');
@@ -1496,30 +1562,69 @@ export class GameUI {
       }
     }
 
-    // Bottom Tactile Dock Buttons (3 starter buttons + gated 4th Fever button)
+    // 1-Tap Quick-Buy Strip + Fever Trigger Row
+    const quickCand = globalMetrics.quickBuyCandidate;
+    const showQuickBuy = Boolean(!isMap && quickCand && (step === 0 || step === 3));
+    const showQuickStrip = showQuickBuy || feverUnlocked;
+    this.quickStripEl.classList.toggle('is-hidden', !showQuickStrip);
+    this.quickBuyBtn.classList.toggle('is-hidden', !showQuickBuy);
+    if (showQuickBuy && quickCand) {
+      this.quickBuyBtn.classList.toggle('is-affordable', quickCand.affordable);
+      this.quickBuyBtn.classList.toggle('is-tutorial-pulse', step === 3 && quickCand.affordable);
+      this.setText('quickBuyTitle', this.quickBuyTitleEl, quickCand.label);
+      this.setText('quickBuyEffect', this.quickBuyEffectEl, quickCand.effectHint);
+      this.setText(
+        'quickBuyCta',
+        this.quickBuyCtaEl,
+        quickCand.affordable ? `すぐ買う ${formatYen(quickCand.cost)}` : formatYen(quickCand.cost),
+      );
+      this.setAttr('quickBuyFill', this.quickBuyFillEl, 'width', `${Math.max(0, Math.min(100, quickCand.progressRatio * 100)).toFixed(1)}%`);
+    }
+
+    // Active Vend Hero Button (auto-flips to 無料補充 when stock < 1)
     const stockFloor = Math.floor(machine.stock);
+    const comboMult = 1 + Math.min(1.5, Math.max(0, state.vendComboCount - 1) * 0.08);
+    const vendBatch = Math.max(1, Math.min(Math.max(1, stockFloor), Math.max(1, Math.ceil(machineMetrics.salesPerSec * 0.35))));
+    const vendEarnEst = Math.round(vendBatch * machineMetrics.avgPrice * comboMult);
+    if (stockFloor < 1) {
+      this.setText('vendTitle', this.vendTitleEl, '無料補充！');
+      this.vendComboEl.classList.add('is-hidden');
+      this.setHtml(
+        'vendSub',
+        this.vendSubEl,
+        '<span class="jh-label-full">タップで満タン補充</span><span class="jh-label-short">満タン補充</span>',
+      );
+      this.vendBtn.classList.toggle('is-ready-pulse', true);
+    } else {
+      this.setText('vendTitle', this.vendTitleEl, 'ガコンと売る');
+      const showCombo = state.vendComboCount >= 2;
+      this.vendComboEl.classList.toggle('is-hidden', !showCombo);
+      if (showCombo) {
+        this.setText('vendCombo', this.vendComboEl, `×${formatMultiplier(comboMult, 1)}`);
+      }
+      this.setHtml(
+        'vendSub',
+        this.vendSubEl,
+        `<span class="jh-label-full">+${formatYen(vendEarnEst)} • 連打でコンボ</span><span class="jh-label-short">+${formatYen(vendEarnEst)}</span>`,
+      );
+      this.vendBtn.classList.toggle('is-ready-pulse', false);
+    }
+    this.vendBtn.classList.toggle('is-tutorial-pulse', step === 1);
+
+    // Free Restock Button (Bottleneck #1)
     const stockPct = Math.max(0, Math.min(100, (machine.stock / Math.max(1, machineMetrics.maxStock)) * 100));
     const room = Math.max(0, machineMetrics.maxStock - stockFloor);
-    const batch = Math.min(room, getManualRestockBatch(state, machine));
-    const batchCost = Math.round(batch * machineMetrics.wholesalePerBottle);
     let restockFullText = '';
     let restockShortText = '';
     if (room <= 0) {
       restockFullText = `満タン (${machineMetrics.maxStock}本)`;
       restockShortText = '満タン';
-    } else if (batchCost <= 0) {
+    } else {
       restockFullText = `在庫 ${stockFloor}/${machineMetrics.maxStock} • 無料`;
       restockShortText =
         machineMetrics.maxStock >= 1000
           ? `${stockFloor}/${machineMetrics.maxStock}`
           : `${stockFloor}/${machineMetrics.maxStock} 無料`;
-    } else {
-      const yenText = formatYen(batchCost);
-      restockFullText = `在庫 ${stockFloor}/${machineMetrics.maxStock} • 仕入 ${yenText}`;
-      restockShortText =
-        machineMetrics.maxStock >= 1000
-          ? `${stockFloor}/${machineMetrics.maxStock}`
-          : `${stockFloor}/${machineMetrics.maxStock} ${yenText}`;
     }
     this.setHtml(
       'restockSub',
@@ -1530,7 +1635,7 @@ export class GameUI {
     this.restockBtn.classList.toggle('is-tutorial-pulse', step === 2);
     this.restockBtn.classList.toggle(
       'is-ready-pulse',
-      step === 0 && machine.stock <= Math.max(2, Math.floor(machineMetrics.maxStock * 0.16)),
+      step === 0 && machine.stock <= Math.max(2, Math.floor(machineMetrics.maxStock * 0.2)),
     );
 
     const hopperPct = Math.max(
@@ -1538,7 +1643,7 @@ export class GameUI {
       Math.min(100, (machine.uncollectedCash / Math.max(1, machineMetrics.hopperCapacity)) * 100),
     );
     this.collectBtn.disabled = machine.uncollectedCash < 1;
-    this.collectBtn.classList.toggle('is-tutorial-pulse', step === 1);
+    this.collectBtn.classList.toggle('is-tutorial-pulse', false);
     this.collectBtn.classList.toggle('is-ready-pulse', step === 0 && hopperPct >= 40 && machine.uncollectedCash >= 1);
     this.setHtml(
       'collectSub',
@@ -1584,7 +1689,7 @@ export class GameUI {
         ? '<span class="jh-label-full">改造・自動化・拠点</span><span class="jh-label-short">改造・拠点</span>'
         : '<span class="jh-label-full">改造・自動化</span><span class="jh-label-short">改造・自動</span>',
     );
-    this.drawerToggleBtn.classList.toggle('is-tutorial-pulse', step === 3);
+    this.drawerToggleBtn.classList.toggle('is-tutorial-pulse', step === 3 && !quickCand?.affordable);
     this.tabButtons.expansion?.classList.toggle('is-hidden', !expansionUnlocked);
 
     // Throttled upgrade notification pip check (4 Hz)

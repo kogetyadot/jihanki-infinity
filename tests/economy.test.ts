@@ -102,13 +102,17 @@ describe('Jihanki Infinity Economy & Simulation', () => {
     expect(sim.getState().cash).toBeCloseTo(cashBeforeCollect + uncollectedBefore, 4);
     expect(m1.manualCollects).toBe(1);
 
-    // Manual restock adds punchy batch (~4 cans) and grants 60s MasterTune
+    // Manual restock is FREE (wholesalePerBottle === 0), adds generous batch (>= 8), and grants 60s MasterTune
+    const m1Metrics = sim.getMachineMetrics(m1.id);
+    expect(m1Metrics.wholesalePerBottle).toBe(0);
     const batch = getManualRestockBatch(sim.getState(), m1);
-    expect(batch).toBe(4);
+    expect(batch).toBe(9); // Math.max(8, Math.ceil(24 * 0.35))
     const stockBeforeRestock = m1.stock;
+    const cashBeforeRestock = sim.getState().cash;
     const restockRes = sim.restockMachine(m1.id);
     expect(restockRes.ok).toBe(true);
     expect(m1.stock).toBeGreaterThan(stockBeforeRestock);
+    expect(sim.getState().cash).toBeCloseTo(cashBeforeRestock, 6);
     expect(m1.masterTuneRemaining).toBe(60);
     expect(m1.manualRestocks).toBe(1);
 
@@ -134,7 +138,7 @@ describe('Jihanki Infinity Economy & Simulation', () => {
     assertNoInvalidNumbers(sim.getState());
   });
 
-  it('2. Guarantees anti-softlock emergency crate when cash=0, stock=0, and uncollected=0', () => {
+  it('2. Guarantees zero softlock via free restock (wholesalePerBottle=0) and vendInstant empty-shelf refill even when cash=0, stock=0', () => {
     const sim = new GameSimulation(undefined, 77);
     sim.startGame();
     const state = sim.getState();
@@ -144,10 +148,20 @@ describe('Jihanki Infinity Economy & Simulation', () => {
     m1.stock = 0;
     m1.uncollectedCash = 0;
 
-    const events = sim.update(0.2);
-    const crateEvent = events.find((e) => e.type === 'emergency_crate');
-    expect(crateEvent).toBeDefined();
-    expect(m1.stock).toBeGreaterThanOrEqual(7); // 8 added, at most 1 sold in 0.2s
+    expect(sim.getMachineMetrics(m1.id).wholesalePerBottle).toBe(0);
+
+    // Tapping vendInstant on an empty shelf smoothly delegates to free restock!
+    const vendOnEmptyRes = sim.vendInstant(m1.id);
+    expect(vendOnEmptyRes.ok).toBe(true);
+    expect(m1.stock).toBeGreaterThanOrEqual(8);
+    expect(m1.masterTuneRemaining).toBe(60);
+    expect(state.cash).toBe(0);
+
+    // Empty again and call restockMachine directly with cash=0
+    m1.stock = 0;
+    const restockRes = sim.restockMachine(m1.id);
+    expect(restockRes.ok).toBe(true);
+    expect(m1.stock).toBeGreaterThanOrEqual(8);
     assertNoInvalidNumbers(state);
   });
 
@@ -163,7 +177,7 @@ describe('Jihanki Infinity Economy & Simulation', () => {
 
     // Unlock later sites and Era 5 tech
     const state = sim.getState();
-    state.cash = 1_000_000_000_000;
+    state.cash = 10_000_000_000_000;
     for (const site of SITES.slice(1)) {
       expect(sim.unlockSite(site.id).ok).toBe(true);
     }
@@ -203,17 +217,23 @@ describe('Jihanki Infinity Economy & Simulation', () => {
     const sim = new GameSimulation(undefined, 55);
     sim.applyPresetState('network-map');
     sim.renameMachine('m_alley', '大切な1号機');
+    sim.getState().vendComboCount = 7;
+    sim.getState().vendComboRemaining = 2.5;
 
     const original = sim.getState();
     expect(saveGame(original, storage)).toBe(true);
     const raw = storage.getItem(SAVE_STORAGE_KEY);
     expect(raw).toBeTruthy();
 
-    // Roundtrip deserialization & sanitization
+    // Roundtrip deserialization & sanitization (resets live combo on load, preserves milestones)
     const sanitized = deserializeAndSanitizeState(raw!);
     expect(sanitized).not.toBeNull();
     expect(sanitized!.machines.find((m) => m.id === 'm_alley')?.customName).toBe('大切な1号機');
     expect(sanitized!.machines).toHaveLength(5);
+    expect(sanitized!.vendComboCount).toBe(0);
+    expect(sanitized!.vendComboRemaining).toBe(0);
+    expect(sanitized!.claimedMilestoneIds.length).toBeGreaterThan(0);
+    expect(sanitized!.stats.totalManualVends).toBe(original.stats.totalManualVends);
 
     // Partial/version-bumped JSON missing newer fields still loads cleanly
     const partialJson = JSON.stringify({
@@ -228,6 +248,8 @@ describe('Jihanki Infinity Economy & Simulation', () => {
     expect(recovered!.machines[0].customName).toBe('レトロ君');
     expect(recovered!.machines[0].lifetimeSold).toBe(77);
     expect(recovered!.globalUpgrades.partTimeRestock).toBe(0);
+    expect(recovered!.claimedMilestoneIds).toEqual([]);
+    expect(recovered!.stats.totalManualVends).toBe(0);
 
     // Offline report gating (< 15s -> null; >= 15s -> positive; > 8h -> capped)
     expect(computeOfflineReport(original, 10)).toBeNull();
@@ -259,14 +281,17 @@ describe('Jihanki Infinity Economy & Simulation', () => {
     eraUnlockTimes[1] = 0;
 
     let timeToGrandGoal = -1;
-    const maxSimSeconds = 1100; // <= ~18 minutes simulated budget
+    const maxSimSeconds = 750; // target 420-620s
 
     for (let sec = 1; sec <= maxSimSeconds; sec++) {
       // Simulate realistic active player cadence:
-      // - Tap restock on selected or low-stock machine when needed (every few sec in early era, or every 25s for MasterTune)
-      // - Collect coins periodically when hopper accumulates (every 5s early, less needed later)
-      // - Pump fever every 4s
-      // - Claim Golden Can when active
+      // - Occasional tactile vendInstant taps in early game (every 3s in Era 1)
+      // - Collect coins periodically when hopper accumulates
+      // - Free restock when stock dips
+      // - Pump fever every 10s, claim Golden Can when active
+      if (sim.getState().era === 1 && sec % 3 === 0) {
+        sim.vendInstant();
+      }
       if (sec % 10 === 0) {
         sim.pumpFever();
       }
@@ -293,7 +318,7 @@ describe('Jihanki Infinity Economy & Simulation', () => {
         guard++;
         const state = sim.getState();
 
-        // 1. Unlock next site as soon as affordable (skip only if much cheaper global upgrade in Era 1 first 15s)
+        // 1. Unlock next site as soon as affordable
         const ownedSites = new Set(state.machines.map((m) => m.siteId));
         const nextSite = SITES.find((s) => !ownedSites.has(s.id));
         if (nextSite && state.cash >= nextSite.unlockCost) {
@@ -379,6 +404,15 @@ describe('Jihanki Infinity Economy & Simulation', () => {
       const st = sim.getState();
       if (!eraUnlockTimes[st.era]) {
         eraUnlockTimes[st.era] = sec;
+        const mNow = sim.getGlobalMetrics();
+        console.info(`[Era ${st.era} @ ${sec}s]`, {
+          cash: Math.round(st.cash),
+          totalRev: Math.round(st.stats.totalRevenue),
+          revPerSec: Math.round(mNow.totalRevenuePerSec),
+          sites: st.machines.length,
+          fever: st.feverRemainingSec > 0 ? mNow.feverMultiplier : 1,
+          upgs: Object.entries(st.globalUpgrades).filter(([, v]) => v > 0).map(([k, v]) => `${k}:${v}`).join(','),
+        });
       }
       if (timeToGrandGoal < 0 && st.stats.totalRevenue >= GRAND_GOAL_REVENUE) {
         timeToGrandGoal = sec;
@@ -397,23 +431,29 @@ describe('Jihanki Infinity Economy & Simulation', () => {
       finalSold: finalState.stats.totalSold,
       finalRevenuePerSec: gm.totalRevenuePerSec,
       sitesUnlocked: finalState.machines.length,
+      milestonesClaimed: finalState.claimedMilestoneIds.length,
+      upgs: Object.entries(finalState.globalUpgrades).filter(([, v]) => v > 0).map(([k, v]) => `${k}:${v}`).join(','),
+      machines: finalState.machines.map((m) => `${m.siteId}:${m.chassisTier}(${Object.values(m.mods).filter(Boolean).length}m)`).join(','),
     });
 
     expect(eraUnlockTimes[2]).toBeDefined();
-    expect(eraUnlockTimes[2]!).toBeGreaterThanOrEqual(15);
-    expect(eraUnlockTimes[2]!).toBeLessThanOrEqual(120);
+    expect(eraUnlockTimes[2]!).toBeGreaterThanOrEqual(20);
+    expect(eraUnlockTimes[2]!).toBeLessThanOrEqual(80);
 
     expect(eraUnlockTimes[3]).toBeDefined();
-    expect(eraUnlockTimes[3]!).toBeLessThanOrEqual(300);
+    expect(eraUnlockTimes[3]!).toBeGreaterThanOrEqual(90);
+    expect(eraUnlockTimes[3]!).toBeLessThanOrEqual(220);
 
     expect(eraUnlockTimes[4]).toBeDefined();
-    expect(eraUnlockTimes[4]!).toBeLessThanOrEqual(550);
+    expect(eraUnlockTimes[4]!).toBeGreaterThanOrEqual(200);
+    expect(eraUnlockTimes[4]!).toBeLessThanOrEqual(400);
 
     expect(eraUnlockTimes[5]).toBeDefined();
-    expect(eraUnlockTimes[5]!).toBeLessThanOrEqual(800);
+    expect(eraUnlockTimes[5]!).toBeGreaterThanOrEqual(310);
+    expect(eraUnlockTimes[5]!).toBeLessThanOrEqual(540);
 
-    expect(timeToGrandGoal).toBeGreaterThan(0);
-    expect(timeToGrandGoal).toBeLessThanOrEqual(maxSimSeconds);
+    expect(timeToGrandGoal).toBeGreaterThanOrEqual(380);
+    expect(timeToGrandGoal).toBeLessThanOrEqual(660);
     expect(finalState.milestoneGrandReached).toBe(true);
     expect(finalState.stats.totalRevenue).toBeGreaterThanOrEqual(GRAND_GOAL_REVENUE);
     assertNoInvalidNumbers(finalState);
@@ -463,7 +503,7 @@ describe('Jihanki Infinity Economy & Simulation', () => {
     expect(clearSim.getState().stats.totalRevenue).toBeGreaterThanOrEqual(GRAND_GOAL_REVENUE);
   });
 
-  it('7. Throttles sold visual events to <= 4/sec per machine even at 10,000+ bottles/sec', () => {
+  it('7. Dynamically throttles sold visual events with 0.08s floor (<= 13/sec) even at high sales/sec', () => {
     const sim = new GameSimulation(undefined, 42);
     sim.applyPresetState('era5-cosmic');
 
@@ -475,17 +515,18 @@ describe('Jihanki Infinity Economy & Simulation', () => {
         (e) => e.type === 'sold' && e.machineId === 'm_nexus',
       ).length;
     }
-    expect(totalSoldEventsOnNexus).toBeGreaterThanOrEqual(1);
-    expect(totalSoldEventsOnNexus).toBeLessThanOrEqual(5);
+    expect(totalSoldEventsOnNexus).toBeGreaterThanOrEqual(5);
+    expect(totalSoldEventsOnNexus).toBeLessThanOrEqual(13);
   });
 
-  it('8. Guides players through Steps 1->2->3->0 and unlocks Fever/Expansion/MultiMachine/DrinkSwap progressively', () => {
+  it('8. Guides players through Steps 1->2->3->0 (vendInstant -> restock -> upgrade) and exposes quickBuyCandidate', () => {
     const sim = new GameSimulation(undefined, 101);
     sim.startGame();
     const state = sim.getState();
 
-    // Fresh start: Step 1 (collect coins), no clutter unlocked yet
-    expect(state.cash).toBe(440);
+    // Fresh start: Step 1 (vendInstant), cash=120, stock=18, uncollected=150
+    expect(state.cash).toBe(120);
+    expect(state.machines[0].stock).toBe(18);
     expect(state.machines[0].uncollectedCash).toBe(150);
     expect(getOnboardingStep(state)).toBe(1);
     expect(isFeverFeatureUnlocked(state)).toBe(false);
@@ -493,11 +534,20 @@ describe('Jihanki Infinity Economy & Simulation', () => {
     expect(isMultiMachineUiUnlocked(state)).toBe(false);
     expect(isDrinkSwapUnlocked(state)).toBe(false);
 
-    // Step 1 -> Step 2 after manual collect
-    expect(sim.collectMachine('m_alley').ok).toBe(true);
-    expect(getOnboardingStep(state)).toBe(2);
+    // Quick-Buy candidate recommends cheapest Era 1 upgrade/mod (ledCanopy ¥160) with progressRatio 120/160 = 0.75
+    const initialQb = sim.getGlobalMetrics().quickBuyCandidate;
+    expect(initialQb).not.toBeNull();
+    expect(initialQb!.cost).toBe(160);
+    expect(initialQb!.affordable).toBe(false);
+    expect(initialQb!.progressRatio).toBeCloseTo(120 / 160, 4);
 
-    // Step 2 -> Step 3 after manual restock
+    // Step 1 -> Step 2 after manual vendInstant (also puts cash >= 160 so Quick-Buy becomes affordable!)
+    expect(sim.vendInstant('m_alley').ok).toBe(true);
+    expect(state.stats.totalManualVends).toBe(1);
+    expect(getOnboardingStep(state)).toBe(2);
+    expect(sim.getGlobalMetrics().quickBuyCandidate!.affordable).toBe(true);
+
+    // Step 2 -> Step 3 after free manual restock
     expect(sim.restockMachine('m_alley').ok).toBe(true);
     expect(getOnboardingStep(state)).toBe(3);
 
@@ -505,16 +555,15 @@ describe('Jihanki Infinity Economy & Simulation', () => {
     expect(sim.buyGlobalUpgrade('speedLoader').ok).toBe(true);
     expect(getOnboardingStep(state)).toBe(0);
 
-    // Fever unlocks after 18 bottles sold
-    state.stats.totalSold = 18;
+    // Fever unlocks after 18 bottles sold (or feverCharge >= 0.01 from vendInstant)
     expect(isFeverFeatureUnlocked(state)).toBe(true);
 
-    // Expansion unlocks as player approaches 2nd site (¥1,800 revenue/liquid milestone)
+    // Expansion unlocks as player approaches 2nd site
     state.stats.totalRevenue = 1800;
     expect(isExpansionFeatureUnlocked(state)).toBe(true);
 
     // Multi-machine UI and drink swap unlock when 2nd site opens
-    state.cash = 5000;
+    state.cash = 20000;
     expect(sim.unlockSite('station').ok).toBe(true);
     expect(isMultiMachineUiUnlocked(state)).toBe(true);
     expect(isDrinkSwapUnlocked(state)).toBe(true);
@@ -598,5 +647,59 @@ describe('Jihanki Infinity Economy & Simulation', () => {
     doorSim.applyPresetState('door-open-restock');
     const doorMachine = doorSim.getSelectedMachine();
     expect(doorMachine.stock).toBeGreaterThanOrEqual(Math.ceil(doorMachine.maxStock * 0.6));
+  });
+
+  it('10. Delivers 1:1 honest multipliers, vendInstant combo/jackpot, and short-cycle mini-milestones', () => {
+    const sim = new GameSimulation(undefined, 2027);
+    sim.startGame();
+    const state = sim.getState();
+    const m1 = sim.getSelectedMachine();
+    state.cash = 50000;
+
+    // 1. Honest 1:1 multiplier verification
+    const baseMetrics = computeMachineMetrics(state, m1);
+    expect(sim.installMachineMod(m1.id, 'ledCanopy').ok).toBe(true);
+    const afterLed = computeMachineMetrics(state, m1);
+    expect(afterLed.salesPerSec / baseMetrics.salesPerSec).toBeCloseTo(1.55, 6);
+
+    expect(sim.buyGlobalUpgrade('coldChain1').ok).toBe(true);
+    const afterCold = computeMachineMetrics(state, m1);
+    expect(afterCold.avgPrice / afterLed.avgPrice).toBeCloseTo(1.3, 6);
+
+    expect(sim.buyGlobalUpgrade('speedLoader').ok).toBe(true);
+    const afterSpeed = computeMachineMetrics(state, m1);
+    expect(afterSpeed.salesPerSec / afterCold.salesPerSec).toBeCloseTo(1.25, 6);
+
+    // bulkDiscount repurposed to Lucky 2x Charm (+15% jackpot, +25% speed)
+    expect(sim.buyGlobalUpgrade('bulkDiscount').ok).toBe(true);
+    const afterLucky = computeMachineMetrics(state, m1);
+    expect(afterLucky.jackpotChance).toBeCloseTo(0.15, 6);
+    expect(afterLucky.salesPerSec / afterSpeed.salesPerSec).toBeCloseTo(1.25, 6);
+
+    // Mini-milestone first_upgrade should have fired!
+    expect(state.claimedMilestoneIds).toContain('first_upgrade');
+
+    // 2. vendInstant combo escalation & decay + sold_10 mini-milestone
+    sim.drainEvents();
+    m1.stock = 24;
+    state.feverCharge = 0;
+    const cashStart = state.cash;
+
+    for (let i = 0; i < 10; i++) {
+      expect(sim.vendInstant(m1.id).ok).toBe(true);
+    }
+    const events = sim.drainEvents();
+    const manualSoldEvents = events.filter((e) => e.type === 'sold' && e.manual);
+    expect(manualSoldEvents).toHaveLength(10);
+    expect(state.vendComboCount).toBe(10);
+    expect(state.vendComboRemaining).toBe(3.0);
+    expect(state.cash).toBeGreaterThan(cashStart);
+    expect(state.claimedMilestoneIds).toContain('sold_10');
+    expect(events.some((e) => e.type === 'mini_milestone' && e.id === 'sold_10')).toBe(true);
+
+    // Combo decays back to 0 after 3+ seconds without manual vend
+    sim.update(3.5);
+    expect(state.vendComboCount).toBe(0);
+    expect(state.vendComboRemaining).toBe(0);
   });
 });
