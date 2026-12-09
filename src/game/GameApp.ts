@@ -4,9 +4,7 @@ import { setMaxAnisotropy } from '../assets/ProceduralTextures';
 import { buildSiteDiorama, SiteDioramaRig } from '../assets/SiteDioramaFactory';
 import { buildVendingMachineRig, MachineWorldAnchors, VendingMachineRig } from '../assets/VendingMachineFactory';
 import {
-  computeMachineMetrics,
   isExpansionFeatureUnlocked,
-  isFeverFeatureUnlocked,
   isMultiMachineUiUnlocked,
 } from '../core/EconomyEngine';
 import { GamePresetId, GameSimulation } from '../core/GameSimulation';
@@ -106,12 +104,9 @@ export class GameApp {
   private lastTimeMs = 0;
   private elapsedSec = 0;
   private autosaveAccumSec = 0;
-  private restockCombo = 0;
   private soldCalloutCooldown = 0;
   private doorAutoCloseTimer = 0;
   private manualDoorInspect = false;
-  private lastManualRestockSpent = 0;
-  private prevFeverUnlocked = false;
   private prevExpansionUnlocked = false;
   private prevMultiMachineUnlocked = false;
   private hoveredMapSite: SiteId | null = null;
@@ -209,7 +204,6 @@ export class GameApp {
         this.audio.playUiClick();
         this.simulation.startGame();
         const st = this.simulation.getState();
-        this.prevFeverUnlocked = isFeverFeatureUnlocked(st);
         this.prevExpansionUnlocked = isExpansionFeatureUnlocked(st);
         this.prevMultiMachineUnlocked = isMultiMachineUiUnlocked(st);
         this.doorAutoCloseTimer = 0;
@@ -235,10 +229,8 @@ export class GameApp {
         this.simulation.reset(42);
         this.simulation.startGame();
         const st = this.simulation.getState();
-        this.prevFeverUnlocked = isFeverFeatureUnlocked(st);
         this.prevExpansionUnlocked = isExpansionFeatureUnlocked(st);
         this.prevMultiMachineUnlocked = isMultiMachineUiUnlocked(st);
-        this.restockCombo = 0;
         this.doorAutoCloseTimer = 0;
         this.manualDoorInspect = false;
         this.isContinueAvailable = true;
@@ -285,69 +277,6 @@ export class GameApp {
         this.syncScene(0);
         this.syncUiImmediate();
       },
-      onRestockStart: () => {
-        void this.audio.unlock();
-        this.restockCombo = 0;
-        this.manualDoorInspect = false;
-        this.doorAutoCloseTimer = 0;
-        const state = this.simulation.getState();
-        const machine = this.simulation.getSelectedMachine();
-        if (!machine.doorOpen) {
-          this.simulation.toggleDoor(machine.id, true);
-        }
-        const cashBefore = state.cash;
-        this.simulation.restockMachine(machine.id);
-        this.lastManualRestockSpent = Math.max(0, Math.round(cashBefore - this.simulation.getState().cash));
-        this.drainAndHandleEvents();
-        this.syncUiImmediate();
-      },
-      onRestockTick: () => {
-        const state = this.simulation.getState();
-        const machine = this.simulation.getSelectedMachine();
-        const cashBefore = state.cash;
-        this.simulation.restockMachine(machine.id);
-        this.lastManualRestockSpent = Math.max(0, Math.round(cashBefore - this.simulation.getState().cash));
-        this.drainAndHandleEvents();
-        this.syncUiImmediate();
-      },
-      onRestockEnd: () => {
-        this.restockCombo = 0;
-        const machine = this.simulation.getSelectedMachine();
-        const metrics = computeMachineMetrics(this.simulation.getState(), machine);
-        if (machine.doorOpen && !this.manualDoorInspect) {
-          this.doorAutoCloseTimer = machine.stock >= metrics.maxStock ? 0.65 : 1.15;
-        }
-        this.syncUiImmediate();
-      },
-      onToggleDoor: () => {
-        void this.audio.unlock();
-        const machine = this.simulation.getSelectedMachine();
-        const nextOpen = !machine.doorOpen;
-        this.manualDoorInspect = nextOpen;
-        this.doorAutoCloseTimer = 0;
-        this.simulation.toggleDoor(machine.id, nextOpen);
-        this.drainAndHandleEvents();
-        this.syncUiImmediate();
-      },
-      onCollectCoins: () => {
-        void this.audio.unlock();
-        const machine = this.simulation.getSelectedMachine();
-        const res = this.simulation.collectMachine(machine.id);
-        if (!res.ok) {
-          this.simulation.collectAllMachines();
-        }
-        this.drainAndHandleEvents();
-        this.syncUiImmediate();
-      },
-      onPumpFever: () => {
-        void this.audio.unlock();
-        const res = this.simulation.pumpFever();
-        if (res.ok) {
-          this.audio.playUiClick();
-        }
-        this.drainAndHandleEvents();
-        this.syncUiImmediate();
-      },
       onClaimGoldenCan: () => {
         void this.audio.unlock();
         this.simulation.claimGoldenCan();
@@ -362,7 +291,6 @@ export class GameApp {
         const idx = machines.findIndex((m) => m.id === this.simulation.getSelectedMachine().id);
         const nextIdx = (idx + dir + machines.length) % machines.length;
         this.simulation.selectMachine(machines[nextIdx].id);
-        this.restockCombo = 0;
         this.doorAutoCloseTimer = 0;
         this.manualDoorInspect = false;
         this.ui.triggerSceneFade(180);
@@ -377,7 +305,6 @@ export class GameApp {
         if (this.viewMode === 'map') {
           this.viewMode = 'machine';
         }
-        this.restockCombo = 0;
         this.doorAutoCloseTimer = 0;
         this.manualDoorInspect = false;
         this.ui.triggerSceneFade(180);
@@ -434,21 +361,6 @@ export class GameApp {
         saveGame(this.simulation.getState());
         this.syncUiImmediate();
       },
-      onSetDrinkSlot: (machineId, slotIndex, drinkId) => {
-        void this.audio.unlock();
-        this.audio.playUiClick();
-        this.simulation.setMachineSlot(machineId, slotIndex, drinkId);
-        this.drainAndHandleEvents();
-        saveGame(this.simulation.getState());
-        this.syncUiImmediate();
-      },
-      onRenameMachine: (machineId, newName) => {
-        void this.audio.unlock();
-        this.audio.playUiClick();
-        this.simulation.renameMachine(machineId, newName);
-        saveGame(this.simulation.getState());
-        this.syncUiImmediate();
-      },
       onBuyGlobalUpgrade: (id) => {
         void this.audio.unlock();
         this.simulation.buyGlobalUpgrade(id);
@@ -485,7 +397,6 @@ export class GameApp {
         const parsed = deserializeAndSanitizeState(raw);
         if (!parsed) return false;
         this.simulation.replaceState(parsed);
-        this.prevFeverUnlocked = isFeverFeatureUnlocked(parsed);
         this.prevExpansionUnlocked = isExpansionFeatureUnlocked(parsed);
         this.prevMultiMachineUnlocked = isMultiMachineUiUnlocked(parsed);
         this.doorAutoCloseTimer = 0;
@@ -504,7 +415,6 @@ export class GameApp {
         clearSave();
         this.simulation.reset(42);
         const st = this.simulation.getState();
-        this.prevFeverUnlocked = isFeverFeatureUnlocked(st);
         this.prevExpansionUnlocked = isExpansionFeatureUnlocked(st);
         this.prevMultiMachineUnlocked = isMultiMachineUiUnlocked(st);
         this.doorAutoCloseTimer = 0;
@@ -669,13 +579,14 @@ export class GameApp {
           );
           this.vfxSystem.emitRestock(anchors.rackAnchor);
           if (ev.manual) {
-            this.audio.playRestockTick(this.restockCombo);
-            this.restockCombo = Math.min(18, this.restockCombo + 1);
+            // Joyful rising 3-note pentatonic chime for instant full refill!
+            this.audio.playRestockTick(0);
+            window.setTimeout(() => { if (!this.disposed) this.audio.playRestockTick(3); }, 55);
+            window.setTimeout(() => { if (!this.disposed) this.audio.playRestockTick(6); }, 110);
+            this.cameraRig.addTrauma(0.12);
             const p = this.projectWorldToScreen(anchors.doorAnchor, this.tempVecA);
             if (p.visible) {
-              const costSuffix =
-                this.lastManualRestockSpent > 0 ? ` (-${formatYen(this.lastManualRestockSpent)})` : ' (無料)';
-              this.ui.showFloatingCallout(`+${ev.added}本補充${costSuffix}`, p.x, p.y - 16, 'cool');
+              this.ui.showFloatingCallout(`満タン補充！+${ev.added}本`, p.x, p.y - 16, 'cool');
             }
           }
         }
@@ -692,16 +603,17 @@ export class GameApp {
             : isManual
               ? Math.min(3, 1 + Math.floor(combo / 6))
               : Math.min(4, Math.max(1, Math.ceil(Math.log10(Math.max(1, ev.count)))));
-          this.vendingMachine.triggerVendDrop(ev.drinkId, ev.isIc);
+          this.vendingMachine.triggerVendDrop(ev.drinkId, true);
           this.vendingMachine.triggerVendBounce(isJackpot ? 1.45 : isManual ? 1.15 : 0.75);
-          this.livingWorld.onVendDrop(ev.drinkId, ev.isIc, anchors, burst);
+          this.livingWorld.onVendDrop(ev.drinkId, true, anchors, burst);
           if (isJackpot) {
             this.vfxSystem.emitJackpot(anchors.chuteAnchor);
+            this.vfxSystem.emitCoin(anchors.coinAnchor);
             this.cameraRig.addTrauma(0.18);
           } else {
             this.vfxSystem.emitSale(anchors.chuteAnchor, drinkCol, isManual ? Math.min(5, burst + 1) : burst);
           }
-          this.audio.playVendDrop(ev.isIc, state.era);
+          this.audio.playVendDrop(true, state.era);
           if (isJackpot || isManual || this.soldCalloutCooldown <= 0) {
             if (!isManual && !isJackpot) {
               this.soldCalloutCooldown = 0.42;
@@ -712,7 +624,7 @@ export class GameApp {
                 ? `★2倍当たり！+${formatYen(ev.amount)}`
                 : isManual && combo >= 2
                   ? `${combo}コンボ！+${formatYen(ev.amount)}`
-                  : `+${formatYen(ev.amount)}${ev.isIc ? ' 自動入金' : ''}`;
+                  : `+${formatYen(ev.amount)}`;
               this.ui.showFloatingCallout(
                 label,
                 p.x + (isManual ? (this.rng() - 0.5) * 44 : 0),
@@ -729,14 +641,6 @@ export class GameApp {
           this.vendingMachine.triggerCoinCollectImpulse();
           this.livingWorld.onCollectCoins(ev.amount, ev.manual, anchors);
           this.vfxSystem.emitCoin(anchors.coinAnchor);
-          if (ev.manual) {
-            this.audio.playCoinCollect();
-            this.cameraRig.addTrauma(0.18);
-            const p = this.projectWorldToScreen(anchors.coinAnchor, this.tempVecB);
-            if (p.visible) {
-              this.ui.showFloatingCallout(`回収 +${formatYen(ev.amount)}`, p.x, p.y - 18, 'gold');
-            }
-          }
         }
         break;
       }
@@ -793,7 +697,7 @@ export class GameApp {
             this.ui.showFloatingCallout(
               isSuper
                 ? `超・極冷ラッシュ！×${ev.multiplier.toFixed(1)}`
-                : `極冷ブースト ×${ev.multiplier.toFixed(1)}！`,
+                : `極冷ラッシュ！×${ev.multiplier.toFixed(1)}`,
               p.x,
               p.y - 20,
               isSuper ? 'era' : 'cool',
@@ -854,7 +758,7 @@ export class GameApp {
         break;
       }
       case 'news': {
-        this.ui.showNewsToast(ev.beat);
+        // News ticker toast removed for an uncluttered viewport
         break;
       }
       case 'emergency_crate': {
@@ -878,7 +782,7 @@ export class GameApp {
         this.vfxSystem.emitJackpot(anchors.topAnchor);
         this.cameraRig.punchFov(3.5);
         this.ui.showUnlockBanner(
-          `達成！${ev.title}（ごほうび +${formatYen(ev.rewardCash)}・極冷+35%）`,
+          `達成！${ev.title}（ごほうび +${formatYen(ev.rewardCash)}）`,
         );
         break;
       }
@@ -945,17 +849,8 @@ export class GameApp {
       );
       this.siteDiorama?.update(dt, this.elapsedSec, state.era, feverActive);
 
-      if (dt > 0) {
-        if (feverActive) {
-          this.vfxSystem.emitFever(anchors.topAnchor, dt);
-        }
-        const hopperRatio = machine.uncollectedCash / Math.max(1, machineMetrics.hopperCapacity);
-        if (hopperRatio >= 0.75 && machine.uncollectedCash >= 1) {
-          this.vfxSystem.emitHopperOverflow(anchors.coinAnchor, dt);
-        }
-        if (machineMetrics.autoCollectRatio > 0 && machineMetrics.effectiveSalesPerSec > 0) {
-          this.vfxSystem.emitIcStream(anchors.coinAnchor, dt);
-        }
+      if (dt > 0 && feverActive) {
+        this.vfxSystem.emitFever(anchors.topAnchor, dt);
       }
     } else {
       this.networkMap.syncState(state, machine.siteId, this.hoveredMapSite, dt, this.elapsedSec);
@@ -969,8 +864,6 @@ export class GameApp {
     let worldAnchors2D: WorldAnchors2D = {};
     if (!isMap && this.viewMode === 'machine') {
       const anchors = this.vendingMachine.getWorldAnchors();
-      const doorP = this.projectWorldToScreen(anchors.doorAnchor, this.tempVecA);
-      const coinP = this.projectWorldToScreen(anchors.coinAnchor, this.tempVecB);
       let goldenP: { x: number; y: number; visible: boolean } | undefined;
       if (state.goldenCan.active) {
         const side = state.goldenCan.spawnIndex % 2 === 0 ? -1 : 1;
@@ -986,8 +879,6 @@ export class GameApp {
           ? { x: Math.round(pt.x / 8) * 8, y: Math.round(pt.y / 8) * 8, visible: true }
           : pt;
       worldAnchors2D = {
-        door: snap8(doorP),
-        coin: snap8(coinP),
         golden: snap8(goldenP),
       };
     } else if (isMap) {
@@ -1083,11 +974,6 @@ export class GameApp {
 
   private checkProgressiveUnlocks(state: GameState): void {
     if (!state.started) return;
-    const feverNow = isFeverFeatureUnlocked(state);
-    if (feverNow && !this.prevFeverUnlocked) {
-      this.prevFeverUnlocked = true;
-      this.ui.showUnlockBanner('新機能「極冷ブースト」解放！下のボタンで売上が一気にアップします');
-    }
     const expansionNow = isExpansionFeatureUnlocked(state);
     if (expansionNow && !this.prevExpansionUnlocked) {
       this.prevExpansionUnlocked = true;
@@ -1287,39 +1173,8 @@ export class GameApp {
     if (!match) return;
 
     const machine = this.simulation.getSelectedMachine();
-    if (match.action === 'coinbox') {
-      if (machine.uncollectedCash > 0) {
-        this.simulation.collectMachine(machine.id);
-        this.drainAndHandleEvents();
-        this.syncUiImmediate();
-      } else {
-        this.audio.playUiClick();
-      }
-      return;
-    }
-
-    if (match.action === 'rack') {
-      this.manualDoorInspect = false;
-      this.doorAutoCloseTimer = 1.15;
-      if (!machine.doorOpen) {
-        this.simulation.toggleDoor(machine.id, true);
-      }
-      const cashBefore = this.simulation.getState().cash;
-      this.simulation.restockMachine(machine.id);
-      this.lastManualRestockSpent = Math.max(0, Math.round(cashBefore - this.simulation.getState().cash));
-      this.drainAndHandleEvents();
-      this.syncUiImmediate();
-      return;
-    }
-
-    // Tapping closed cabinet/door triggers tactile instant vend ("ガコンと売る！"); tapping open door closes it
-    if (machine.doorOpen && match.action === 'door') {
-      this.manualDoorInspect = false;
-      this.doorAutoCloseTimer = 0;
-      this.simulation.toggleDoor(machine.id, false);
-    } else {
-      this.simulation.vendInstant(machine.id);
-    }
+    // Tapping anywhere on the 3D vending machine triggers instant vend (or free full refill when empty)
+    this.simulation.vendInstant(machine.id);
     this.drainAndHandleEvents();
     this.syncUiImmediate();
   }
@@ -1356,26 +1211,7 @@ export class GameApp {
       this.simulation.vendInstant(machine.id);
       this.drainAndHandleEvents();
       this.syncUiImmediate();
-    } else if (key === 'r') {
-      e.preventDefault();
-      void this.audio.unlock();
-      if (!machine.doorOpen) this.simulation.toggleDoor(machine.id, true);
-      this.simulation.restockMachine(machine.id);
-      this.drainAndHandleEvents();
-      this.syncUiImmediate();
-    } else if (key === 'c') {
-      void this.audio.unlock();
-      this.simulation.collectMachine(machine.id);
-      this.drainAndHandleEvents();
-    } else if (key === 'd') {
-      void this.audio.unlock();
-      this.simulation.toggleDoor(machine.id);
-      this.drainAndHandleEvents();
-    } else if (key === 'f') {
-      void this.audio.unlock();
-      this.simulation.pumpFever();
-      this.drainAndHandleEvents();
-    } else if (key === 'm') {
+    } else if (key === 'm' && isMultiMachineUiUnlocked(this.simulation.getState())) {
       void this.audio.unlock();
       this.viewMode = this.viewMode === 'map' ? 'machine' : 'map';
       if (this.viewMode === 'map') this.ui.closeDrawer();
@@ -1449,7 +1285,6 @@ export class GameApp {
         this.hoveredMapSite = null;
         this.cameraRig.resetOrbit();
         this.doorAutoCloseTimer = 0;
-        this.prevFeverUnlocked = isFeverFeatureUnlocked(state);
         this.prevExpansionUnlocked = isExpansionFeatureUnlocked(state);
         this.prevMultiMachineUnlocked = isMultiMachineUiUnlocked(state);
 

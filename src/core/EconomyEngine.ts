@@ -67,6 +67,7 @@ export function isModUnlocked(state: GameState, modId: MachineModId): boolean {
 }
 
 export function computeMachineMaxStock(state: GameState, machine: VendingMachineState): number {
+  const speedLoaderBonus = 8 * (state.globalUpgrades.speedLoader || 0);
   const chassisBonus = CHASSIS_DEFS[machine.chassisTier].capacityBonus;
   let modBonus = 0;
   for (const mod of MACHINE_MODS) {
@@ -77,16 +78,22 @@ export function computeMachineMaxStock(state: GameState, machine: VendingMachine
   const warehouseBonus = 40 * (state.globalUpgrades.megaWarehouse || 0);
   const synthBonus = 200 * (state.globalUpgrades.matterSynthesizer || 0);
   const quantumBonus = 1000 * (state.globalUpgrades.quantumTeleport || 0);
-  return Math.max(24, 24 + chassisBonus + modBonus + warehouseBonus + synthBonus + quantumBonus);
+  return Math.max(
+    24,
+    24 + speedLoaderBonus + chassisBonus + modBonus + warehouseBonus + synthBonus + quantumBonus,
+  );
 }
 
 export function getManualRestockBatch(state: GameState, machine: VendingMachineState): number {
-  const maxStock = computeMachineMaxStock(state, machine);
-  const speedLoader = state.globalUpgrades.speedLoader || 0;
-  return Math.max(8, Math.ceil(maxStock * 0.35) + 3 * speedLoader);
+  return computeMachineMaxStock(state, machine);
 }
 
 export const SUPER_FEVER_BONUS_MULTIPLIER = 1.5;
+
+export function getMaxComboBonus(state: GameState): number {
+  const hyper = state.globalUpgrades.hyperFeverCore || 0;
+  return 1.5 + 0.5 * hyper;
+}
 
 export function getFeverMultiplier(state: GameState): number {
   const chill = state.globalUpgrades.chillEngineering || 0;
@@ -99,8 +106,8 @@ export function getFeverMultiplier(state: GameState): number {
 /**
  * Total active Fever multiplier:
  * - 1.0 when Fever is inactive (feverRemainingSec <= 0)
- * - getFeverMultiplier(state) during normal Fever
- * - getFeverMultiplier(state) * 1.5 during Super Fever (MasterTune + Fever combo)
+ * - getFeverMultiplier(state) during normal Auto-Fever (極冷ラッシュ)
+ * - getFeverMultiplier(state) * 1.5 during Super Fever (超・極冷ラッシュ triggered at vendComboCount >= 10)
  */
 export function getActiveFeverMultiplier(state: GameState): number {
   if (state.feverRemainingSec <= 0) return 1.0;
@@ -114,11 +121,8 @@ export function getFeverDurationSec(state: GameState): number {
   return 22 + 3 * chill + 4 * hyper;
 }
 
-export function getMasterTuneMultiplier(state: GameState): number {
-  const hyper = state.globalUpgrades.hyperFeverCore || 0;
-  const base = 1.6 + 0.3 * hyper;
-  if (hyper <= 0) return base;
-  return base * Math.pow(1.6, hyper);
+export function getMasterTuneMultiplier(_state?: GameState): number {
+  return 1.0;
 }
 
 export function getGoldenCanRewardMultiplierSec(state: GameState): number {
@@ -175,10 +179,12 @@ export function computeMachineMetrics(
   }
   const baseAvgPrice = priceSum / 4;
 
-  // Honest 1:1 Global Price Multipliers matching catalog.ts effectLabel
+  // Honest 1:1 Global & Mod Price Multipliers matching catalog.ts effectLabel
+  const modPriceMult = machine.mods.icReader ? 1.25 : 1.0;
   const priceMult =
+    modPriceMult *
     Math.pow(1.3, u.coldChain1 || 0) *
-    Math.pow(1.25, u.icNetwork || 0) *
+    Math.pow(1.35, u.icNetwork || 0) *
     Math.pow(1.8, u.ownBottlingPlant || 0) *
     Math.pow(1.6, u.craftBrandLaunch || 0) *
     Math.pow(2.0, u.aiDemandForecast || 0) *
@@ -187,7 +193,7 @@ export function computeMachineMetrics(
 
   const avgPrice = baseAvgPrice * priceMult;
 
-  // 2. Restock is ALWAYS FREE from minute 1 (joyous refill + MasterTune x1.6!)
+  // 2. Restock is ALWAYS FREE from minute 1 (instant refill on empty!)
   const wholesalePerBottle = 0;
 
   // Lucky 2x Jackpot chance (repurposed bulkDiscount -> ラッキー2倍当たりチャーム)
@@ -216,6 +222,7 @@ export function computeMachineMetrics(
     Math.pow(1.2, u.partTimeRestock || 0) *
     Math.pow(1.25, u.bulkDiscount || 0) *
     Math.pow(1.45, u.keiVanRoute || 0) *
+    Math.pow(1.4, u.icNetwork || 0) *
     ((u.smartChassisAccess || 0) >= 1 ? 1.5 : 1) *
     Math.pow(1.5, u.megaWarehouse || 0) *
     ((u.multiChuteTech || 0) >= 1 ? 1.8 : 1) *
@@ -225,8 +232,7 @@ export function computeMachineMetrics(
     Math.pow(3.0, u.quantumTeleport || 0) *
     ((u.cosmicChassisUnlock || 0) >= 1 ? 3.5 : 1);
 
-  const masterTuneMultiplier =
-    machine.masterTuneRemaining > 0 ? getMasterTuneMultiplier(state) : 1.0;
+  const masterTuneMultiplier = 1.0;
 
   const feverMult =
     !options?.ignoreFever && state.feverRemainingSec > 0 ? getActiveFeverMultiplier(state) : 1.0;
@@ -238,7 +244,6 @@ export function computeMachineMetrics(
     modMult *
     foundingLegendMultiplier *
     globalRateMult *
-    masterTuneMultiplier *
     feverMult;
 
   // 4. Stock capacity & Auto-restock rate
@@ -282,11 +287,8 @@ export function computeMachineMetrics(
     }
   }
 
-  // 5. Auto-collect ratio
-  const autoCollectRatio = Math.min(
-    1.0,
-    (machine.mods.icReader ? 0.6 : 0) + 0.2 * (u.icNetwork || 0),
-  );
+  // 5. All sales pay directly into cash (no hopper collect chore)
+  const autoCollectRatio = 1.0;
 
   // 6. Effective sales & expected revenue (including 2x Lucky Jackpot expectation)
   let effectiveSalesPerSec = 0;
@@ -299,7 +301,7 @@ export function computeMachineMetrics(
   }
   const revenuePerSec = avgPrice * effectiveSalesPerSec * (1 + jackpotChance);
 
-  // 7. Coin hopper capacity (scales smoothly so coin hopper doesn't unfairly bottleneck late eras)
+  // 7. Retained hopperCapacity field for backward save/diagnostic compatibility
   const baseHopper = 1500 + chassis.hopperBonus + modHopper;
   const dynamicHopper = Math.round(Math.max(0, (avgPrice * salesPerSec) / feverMult * 25));
   const hopperCapacity = Math.max(baseHopper, baseHopper + dynamicHopper);
@@ -327,7 +329,7 @@ function getModEffectHint(mod: MachineModDef): string {
     case 'sideSignboard':
       return '売れる速さ 1.65倍';
     case 'icReader':
-      return '自動回収60%・速さ 1.8倍';
+      return '速さ 1.8倍・値段 +25%';
     case 'dualChute':
       return '売れる速さ 2.2倍';
     case 'coolingUnit':
@@ -568,38 +570,36 @@ export function computeGlobalMetrics(state: GameState): GlobalMetrics {
 /**
  * First-minute onboarding step:
  * 1: Tap "ガコンと売る！" to vend drinks directly
- * 2: Tap "無料補充" to refill & activate x1.6 MasterTune bonus
- * 3: Buy first upgrade via Quick-Buy or Upgrade menu
+ * 2: Buy first upgrade via Quick-Buy or Upgrade menu
  * 0: Done (or Era 2+ / >= 2 machines)
  */
 export function getOnboardingStep(state: GameState): 0 | 1 | 2 | 3 {
   if (state.era >= 2 || state.machines.length >= 2) return 0;
   if (state.stats.totalManualVends < 1) return 1;
-  if (state.stats.totalManualRestocks < 1) return 2;
   const totalUpgrades =
     Object.values(state.globalUpgrades).reduce((acc, lv) => acc + (lv || 0), 0) +
     state.machines.reduce(
-      (acc, m) => acc + Object.values(m.mods).filter(Boolean).length + (m.chassisTier === 'retro' ? 0 : 1),
+      (acc, m) =>
+        acc + Object.values(m.mods).filter(Boolean).length + (m.chassisTier === 'retro' ? 0 : 1),
       0,
     );
-  if (totalUpgrades < 1) return 3;
+  if (totalUpgrades < 1) return 2;
   return 0;
 }
 
 export function isFeverFeatureUnlocked(state: GameState): boolean {
   if (state.feverRemainingSec > 0 || state.feverCharge >= 0.01) return true;
   if (getOnboardingStep(state) > 0) return false;
-  return state.era >= 2 || state.machines.length >= 2 || state.stats.totalSold >= 18;
+  return state.era >= 2 || state.machines.length >= 2 || state.stats.totalSold >= 1;
 }
 
 export function isExpansionFeatureUnlocked(state: GameState): boolean {
   if (state.era >= 2 || state.machines.length >= 2) return true;
   if (getOnboardingStep(state) > 0) return false;
   const secondSite = SITES[1];
-  const uncollectedTotal = state.machines.reduce((sum, m) => sum + m.uncollectedCash, 0);
   return (
     state.stats.totalRevenue >= 1800 ||
-    (secondSite ? state.cash + uncollectedTotal >= secondSite.unlockCost * 0.45 : false)
+    (secondSite ? state.cash >= secondSite.unlockCost * 0.45 : false)
   );
 }
 
@@ -607,6 +607,6 @@ export function isMultiMachineUiUnlocked(state: GameState): boolean {
   return state.machines.length >= 2;
 }
 
-export function isDrinkSwapUnlocked(state: GameState): boolean {
-  return state.unlockedDrinkIds.length > 4 || state.era >= 2;
+export function isDrinkSwapUnlocked(_state: GameState): boolean {
+  return false;
 }

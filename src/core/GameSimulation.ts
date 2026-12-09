@@ -37,7 +37,7 @@ import {
   getGlobalUpgradeCost,
   getGoldenCanCooldownRange,
   getGoldenCanRewardMultiplierSec,
-  getManualRestockBatch,
+  getMaxComboBonus,
   getModCost,
   isChassisUnlockedInTech,
   isModUnlocked,
@@ -45,7 +45,7 @@ import {
 import {
   createInitialGameState,
   createMachineState,
-  getDefaultSlotsForEra,
+  getBestSlotsForUnlockedDrinks,
   sanitizeLoadedState,
 } from './SaveSystem';
 
@@ -64,12 +64,15 @@ export class GameSimulation {
   private rng: SeededRandom;
   private pendingEvents: GameVisualEvent[] = [];
   private soldVisualCooldowns: Map<string, number> = new Map();
+  private feverRateBucket = 5.0;
 
   constructor(initialState?: GameState, seed = 42) {
     this.rng = createSeededRandom(seed);
     this.state = initialState
       ? (sanitizeLoadedState(initialState) ?? createInitialGameState())
       : createInitialGameState();
+    this.feverRateBucket = 5.0;
+    this.syncBestDrinksForAllMachines();
     this.syncAllMachineCapacities();
   }
 
@@ -84,6 +87,8 @@ export class GameSimulation {
     this.state = sanitizeLoadedState(nextState) ?? createInitialGameState();
     this.pendingEvents = [];
     this.soldVisualCooldowns.clear();
+    this.feverRateBucket = 5.0;
+    this.syncBestDrinksForAllMachines();
     this.syncAllMachineCapacities();
   }
 
@@ -92,6 +97,8 @@ export class GameSimulation {
     this.state = createInitialGameState();
     this.pendingEvents = [];
     this.soldVisualCooldowns.clear();
+    this.feverRateBucket = 5.0;
+    this.syncBestDrinksForAllMachines();
     this.syncAllMachineCapacities();
     return this.state;
   }
@@ -158,9 +165,14 @@ export class GameSimulation {
       this.state.feverRemainingSec = Math.max(0, this.state.feverRemainingSec - dt);
       if (this.state.feverRemainingSec <= 0) {
         this.state.superFeverActive = false;
+        this.feverRateBucket = 5.0;
       }
-    } else if (this.state.superFeverActive) {
-      this.state.superFeverActive = false;
+    } else {
+      if (this.state.superFeverActive) {
+        this.state.superFeverActive = false;
+      }
+      // Frame-rate independent passive fever charge budget (allows full +1.8/sale in early game, caps smoothly at 7.5/sec in late game)
+      this.feverRateBucket = Math.min(7.5, this.feverRateBucket + dt * 7.5);
     }
 
     if (this.state.vendComboRemaining > 0) {
@@ -195,12 +207,10 @@ export class GameSimulation {
 
     // 3. Machine simulation
     const hasQuantumTeleport = (this.state.globalUpgrades.quantumTeleport || 0) >= 1;
-    const hasIcNetwork = (this.state.globalUpgrades.icNetwork || 0) >= 1;
 
     for (const machine of this.state.machines) {
-      if (machine.masterTuneRemaining > 0) {
-        machine.masterTuneRemaining = Math.max(0, machine.masterTuneRemaining - dt);
-      }
+      machine.masterTuneRemaining = 0;
+      machine.uncollectedCash = 0;
 
       const metrics = computeMachineMetrics(this.state, machine);
       machine.maxStock = metrics.maxStock;
@@ -219,21 +229,10 @@ export class GameSimulation {
           const rawAuto = machine.autoRestockAccumulator + metrics.autoRestockPerSec * dt;
           const capNeed = Math.max(0, metrics.maxStock - machine.stock) + wantSalesInt;
           const desiredInt = Math.min(Math.floor(rawAuto), capNeed);
-          const affordableInt =
-            metrics.wholesalePerBottle > 0
-              ? Math.min(desiredInt, Math.floor(this.state.cash / metrics.wholesalePerBottle))
-              : desiredInt;
-          restocked = Math.max(0, affordableInt);
-
-          if (restocked > 0 && metrics.wholesalePerBottle > 0) {
-            this.state.cash = Math.max(0, this.state.cash - restocked * metrics.wholesalePerBottle);
-          }
+          restocked = Math.max(0, desiredInt);
 
           if (desiredInt < Math.floor(rawAuto)) {
             // Machine & demand completely satisfied: prevent unbounded accumulator growth
-            machine.autoRestockAccumulator = Math.min(0.999, Math.max(0, rawAuto - Math.floor(rawAuto)));
-          } else if (affordableInt < desiredInt) {
-            // Cash constrained: keep only fractional progress
             machine.autoRestockAccumulator = Math.min(0.999, Math.max(0, rawAuto - Math.floor(rawAuto)));
           } else {
             machine.autoRestockAccumulator = Math.min(0.999, Math.max(0, rawAuto - restocked));
@@ -244,7 +243,7 @@ export class GameSimulation {
               type: 'restocked',
               machineId: machine.id,
               added: restocked,
-              spent: restocked * metrics.wholesalePerBottle,
+              spent: 0,
               manual: false,
             });
           }
@@ -270,30 +269,24 @@ export class GameSimulation {
       if (soldInt > 0) {
         const jackpot = metrics.jackpotChance > 0 && this.rng() < metrics.jackpotChance;
         const revenue = soldInt * metrics.avgPrice * (jackpot ? 2 : 1);
-        const directCash = revenue * metrics.autoCollectRatio;
-        const hopperShare = revenue - directCash;
 
-        this.state.cash += directCash;
-
-        const hopperRoom = Math.max(0, metrics.hopperCapacity - machine.uncollectedCash);
-        if (hopperShare <= hopperRoom) {
-          machine.uncollectedCash += hopperShare;
-        } else {
-          machine.uncollectedCash = metrics.hopperCapacity;
-          // If IC network is established, overflow routes straight to account rather than being lost
-          if (hasIcNetwork) {
-            this.state.cash += hopperShare - hopperRoom;
-          }
-        }
+        // ALL sales pay revenue directly into cash immediately (no hopper chore)
+        this.state.cash += revenue;
+        machine.uncollectedCash = 0;
 
         machine.lifetimeSold += soldInt;
         machine.lifetimeRevenue += revenue;
         this.state.stats.totalSold += soldInt;
         this.state.stats.totalRevenue += revenue;
 
-        // Passive sales contribute a small trickle to fever gauge
+        // Passive sales build Auto-Fever gauge (+1.8 per sale, capped smoothly per tick)
         if (this.state.feverRemainingSec <= 0) {
-          this.state.feverCharge = Math.min(100, this.state.feverCharge + dt * 1.2);
+          const rawCharge = soldInt * 1.8;
+          const grant = Math.min(rawCharge, this.feverRateBucket);
+          if (grant > 0) {
+            this.feverRateBucket = Math.max(0, this.feverRateBucket - grant);
+            this.state.feverCharge = Math.min(100, this.state.feverCharge + grant);
+          }
         }
 
         // Dynamic visual throttle: accelerates into faster can waterfalls at higher sales/sec
@@ -305,7 +298,7 @@ export class GameSimulation {
             drinkId,
             count: soldInt,
             amount: revenue,
-            isIc: metrics.autoCollectRatio >= 0.5,
+            isIc: true,
             manual: false,
             jackpot,
           });
@@ -315,41 +308,42 @@ export class GameSimulation {
       }
     }
 
-    // 4. Anti-softlock guarantee ("緊急応援クレート")
+    // 4. Anti-softlock guarantee ("緊急応援クレート") when idle with empty stock and no auto-restock
     this.checkAntiSoftlock();
 
-    // 5. Peak revenue tracking & milestone / era / news checks
+    // 5. Mini-milestones & Auto-Fever trigger
+    this.checkMiniMilestones();
+    this.tryAutoTriggerFever();
+
+    // 6. Peak revenue tracking & era / news checks
     const gm = computeGlobalMetrics(this.state);
     if (gm.totalRevenuePerSec > this.state.stats.peakRevenuePerSec) {
       this.state.stats.peakRevenuePerSec = gm.totalRevenuePerSec;
     }
 
-    this.checkMiniMilestones();
     this.checkEraAndNews();
   }
 
   private checkAntiSoftlock(): void {
-    let totalUncollected = 0;
+    // Do not interrupt active tapping streaks so tapping on empty triggers full refill
+    if (this.state.vendComboRemaining > 0) return;
+
     let totalStock = 0;
     for (const m of this.state.machines) {
-      totalUncollected += m.uncollectedCash;
       totalStock += m.stock;
     }
 
     for (const machine of this.state.machines) {
-      if (machine.stock > 0) continue;
+      if (machine.stock >= 1) continue;
       const metrics = computeMachineMetrics(this.state, machine);
       if (metrics.autoRestockPerSec > 0) continue;
 
-      const minNeed = Math.max(1, metrics.wholesalePerBottle);
-      const noCash = this.state.cash < minNeed;
-      const noUncollected = totalUncollected < minNeed;
-      const isGlobalStall = totalStock <= 0;
+      const isGlobalStall = totalStock < 1;
       const isActiveStall = machine.id === this.state.selectedMachineId;
 
-      if (noCash && noUncollected && (isGlobalStall || isActiveStall)) {
-        const added = Math.min(8, Math.max(1, metrics.maxStock - machine.stock));
-        machine.stock += added;
+      if (isGlobalStall || isActiveStall) {
+        const added = Math.min(8, Math.max(1, Math.floor(metrics.maxStock - machine.stock)));
+        machine.stock = Math.min(metrics.maxStock, machine.stock + added);
         totalStock += added;
         this.pendingEvents.push({
           type: 'emergency_crate',
@@ -360,6 +354,42 @@ export class GameSimulation {
     }
   }
 
+  public syncBestDrinksForAllMachines(): void {
+    const unlockedSet = new Set<DrinkId>(this.state.unlockedDrinkIds);
+    for (const drink of DRINKS) {
+      if (drink.era <= this.state.era) {
+        unlockedSet.add(drink.id);
+      }
+    }
+    this.state.unlockedDrinkIds = Array.from(unlockedSet);
+
+    const bestSlots = getBestSlotsForUnlockedDrinks(this.state.unlockedDrinkIds, this.state.era);
+    for (const machine of this.state.machines) {
+      machine.slots = [...bestSlots] as [DrinkId, DrinkId, DrinkId, DrinkId];
+    }
+  }
+
+  private triggerFeverNow(forceSuper?: boolean): void {
+    this.state.feverCharge = 0;
+    this.state.feverRemainingSec = getFeverDurationSec(this.state);
+    const isSuper = forceSuper !== undefined ? forceSuper : this.state.vendComboCount >= 10;
+    this.state.superFeverActive = isSuper;
+    const mult = getActiveFeverMultiplier(this.state);
+    this.pendingEvents.push({
+      type: 'fever_started',
+      multiplier: mult,
+      superFever: isSuper,
+    });
+  }
+
+  private tryAutoTriggerFever(): boolean {
+    if (this.state.feverRemainingSec <= 0 && this.state.feverCharge >= 100) {
+      this.triggerFeverNow();
+      return true;
+    }
+    return false;
+  }
+
   private checkEraAndNews(): void {
     const achievedEra = computeAchievedEra(this.state);
     if (achievedEra > this.state.era) {
@@ -367,13 +397,7 @@ export class GameSimulation {
         this.state.era = e as EraId;
         this.pendingEvents.push({ type: 'era_advanced', era: this.state.era });
       }
-      const unlockedSet = new Set<DrinkId>(this.state.unlockedDrinkIds);
-      for (const drink of DRINKS) {
-        if (drink.era <= this.state.era) {
-          unlockedSet.add(drink.id);
-        }
-      }
-      this.state.unlockedDrinkIds = Array.from(unlockedSet);
+      this.syncBestDrinksForAllMachines();
       this.syncAllMachineCapacities();
     }
 
@@ -420,7 +444,8 @@ export class GameSimulation {
       m.maxStock = metrics.maxStock;
       m.hopperCapacity = metrics.hopperCapacity;
       m.stock = Math.min(m.stock, metrics.maxStock);
-      m.uncollectedCash = Math.min(m.uncollectedCash, metrics.hopperCapacity);
+      m.uncollectedCash = 0;
+      m.masterTuneRemaining = 0;
     }
   }
 
@@ -548,9 +573,13 @@ export class GameSimulation {
     }
 
     const metrics = computeMachineMetrics(this.state, machine);
-    this.state.vendComboCount = Math.min(25, this.state.vendComboCount + 1);
+    const hyper = this.state.globalUpgrades.hyperFeverCore || 0;
+    const maxComboCount = 25 + 10 * hyper;
+    const maxComboBonus = getMaxComboBonus(this.state);
+    const comboStep = 0.08 + 0.02 * hyper;
+    this.state.vendComboCount = Math.min(maxComboCount, this.state.vendComboCount + 1);
     this.state.vendComboRemaining = 3.0;
-    const comboMult = 1 + Math.min(1.5, (this.state.vendComboCount - 1) * 0.08);
+    const comboMult = 1 + Math.min(maxComboBonus, (this.state.vendComboCount - 1) * comboStep);
     const batch = Math.max(
       1,
       Math.min(Math.floor(machine.stock), Math.max(1, Math.ceil(metrics.salesPerSec * 0.35))),
@@ -560,6 +589,7 @@ export class GameSimulation {
 
     machine.stock = Math.max(0, machine.stock - batch);
     this.state.cash += revenue;
+    machine.uncollectedCash = 0;
     machine.lifetimeSold += batch;
     machine.lifetimeRevenue += revenue;
     this.state.stats.totalSold += batch;
@@ -567,7 +597,7 @@ export class GameSimulation {
     this.state.stats.totalManualVends += 1;
 
     if (this.state.feverRemainingSec <= 0) {
-      this.state.feverCharge = Math.min(100, this.state.feverCharge + 6);
+      this.state.feverCharge = Math.min(100, this.state.feverCharge + 8);
     }
 
     this.pendingEvents.push({
@@ -576,13 +606,14 @@ export class GameSimulation {
       drinkId: this.rng.pick(machine.slots),
       count: batch,
       amount: revenue,
-      isIc: metrics.autoCollectRatio >= 0.5,
+      isIc: true,
       manual: true,
       combo: this.state.vendComboCount,
       jackpot,
     });
 
     this.checkMiniMilestones();
+    this.tryAutoTriggerFever();
     this.checkEraAndNews();
     return { ok: true };
   }
@@ -598,37 +629,31 @@ export class GameSimulation {
       return { ok: false, message: '在庫はすでに満タンです' };
     }
 
-    const batch = requestedAmount ?? getManualRestockBatch(this.state, machine);
-    const wanted = Math.min(room, Math.max(1, Math.floor(batch)));
-    const affordable =
-      metrics.wholesalePerBottle > 0
-        ? Math.floor(this.state.cash / metrics.wholesalePerBottle)
-        : wanted;
-
-    if (affordable <= 0) {
-      this.checkAntiSoftlock();
-      if (machine.stock > 0) {
-        return { ok: true, message: '緊急応援クレートが補充されました！' };
-      }
-      return { ok: false, message: '仕入れ資金が不足しています' };
-    }
-
-    const added = Math.min(wanted, affordable);
-    const spent = added * metrics.wholesalePerBottle;
-    this.state.cash = Math.max(0, this.state.cash - spent);
-    machine.stock += added;
+    const added =
+      requestedAmount !== undefined
+        ? Math.min(room, Math.max(1, Math.floor(requestedAmount)))
+        : Math.max(1, Math.ceil(room));
+    machine.stock =
+      requestedAmount !== undefined
+        ? Math.min(metrics.maxStock, machine.stock + added)
+        : metrics.maxStock;
     machine.manualRestocks += 1;
     this.state.stats.totalManualRestocks += 1;
-    machine.masterTuneRemaining = 60;
+    machine.masterTuneRemaining = 0;
+
+    if (this.state.feverRemainingSec <= 0) {
+      this.state.feverCharge = Math.min(100, this.state.feverCharge + 14);
+    }
 
     this.pendingEvents.push({
       type: 'restocked',
       machineId: machine.id,
       added,
-      spent,
+      spent: 0,
       manual: true,
     });
-    return { ok: true };
+    this.tryAutoTriggerFever();
+    return { ok: true, message: '満タン補充！' };
   }
 
   collectMachine(machineId: string): GameActionResult {
@@ -637,7 +662,7 @@ export class GameSimulation {
       return { ok: false, message: '自販機が見つかりません' };
     }
     if (machine.uncollectedCash <= 0) {
-      return { ok: false, message: '回収できる売上がありません' };
+      return { ok: false, message: '売上はすべて自動で所持金に入ります' };
     }
     const amount = machine.uncollectedCash;
     this.state.cash += amount;
@@ -673,7 +698,7 @@ export class GameSimulation {
       }
     }
     if (total <= 0) {
-      return { ok: false, message: '回収できる売上がありません' };
+      return { ok: false, message: '売上はすべて自動で所持金に入ります' };
     }
     return { ok: true };
   }
@@ -698,6 +723,7 @@ export class GameSimulation {
 
     this.state.cash -= cost;
     machine.chassisTier = targetTier;
+    this.syncBestDrinksForAllMachines();
     this.syncAllMachineCapacities();
     this.pendingEvents.push({
       type: 'upgraded_machine',
@@ -705,6 +731,7 @@ export class GameSimulation {
       what: targetTier,
     });
     this.checkMiniMilestones();
+    this.tryAutoTriggerFever();
     this.checkEraAndNews();
     return { ok: true };
   }
@@ -727,6 +754,7 @@ export class GameSimulation {
 
     this.state.cash -= cost;
     machine.mods[modId] = true;
+    this.syncBestDrinksForAllMachines();
     this.syncAllMachineCapacities();
     this.pendingEvents.push({
       type: 'upgraded_machine',
@@ -734,6 +762,7 @@ export class GameSimulation {
       what: modId,
     });
     this.checkMiniMilestones();
+    this.tryAutoTriggerFever();
     this.checkEraAndNews();
     return { ok: true };
   }
@@ -761,6 +790,7 @@ export class GameSimulation {
     this.state.cash -= cost;
     const nextLv = currentLv + 1;
     this.state.globalUpgrades[upgradeId] = nextLv;
+    this.syncBestDrinksForAllMachines();
     this.syncAllMachineCapacities();
     this.pendingEvents.push({
       type: 'upgraded_global',
@@ -768,6 +798,7 @@ export class GameSimulation {
       level: nextLv,
     });
     this.checkMiniMilestones();
+    this.tryAutoTriggerFever();
     this.checkEraAndNews();
     return { ok: true };
   }
@@ -786,21 +817,18 @@ export class GameSimulation {
 
     this.state.cash -= site.unlockCost;
     const newIndex = this.state.machines.length + 1;
-    const machineEra = Math.max(this.state.era, site.era) as EraId;
     const machine = createMachineState(
       siteId,
       newIndex,
       this.state.stats.playTimeSec,
-      site.era,
+      Math.max(this.state.era, site.era) as EraId,
     );
-    // Keep starter drinks appropriate to unlocked era if site.era is higher/lower
-    if (machineEra >= site.era) {
-      machine.slots = getDefaultSlotsForEra(site.era);
-    }
 
     this.state.machines.push(machine);
     this.state.machines.sort((a, b) => SITE_MAP[a.siteId].order - SITE_MAP[b.siteId].order);
     this.state.selectedMachineId = machine.id;
+    this.checkEraAndNews();
+    this.syncBestDrinksForAllMachines();
     this.syncAllMachineCapacities();
     machine.stock = Math.min(machine.maxStock, 12);
 
@@ -810,7 +838,21 @@ export class GameSimulation {
       machineId: machine.id,
     });
     this.checkMiniMilestones();
+    this.tryAutoTriggerFever();
     this.checkEraAndNews();
+    return { ok: true };
+  }
+
+  activateFever(forceSuper?: boolean): GameActionResult {
+    if (this.state.feverRemainingSec > 0) {
+      const maxDur = getFeverDurationSec(this.state);
+      this.state.feverRemainingSec = Math.min(maxDur, this.state.feverRemainingSec + 0.5);
+      return {
+        ok: true,
+        message: this.state.superFeverActive ? '超・極冷ラッシュ発動中！' : '極冷ラッシュ発動中！',
+      };
+    }
+    this.triggerFeverNow(forceSuper);
     return { ok: true };
   }
 
@@ -820,23 +862,12 @@ export class GameSimulation {
       this.state.feverRemainingSec = Math.min(maxDur, this.state.feverRemainingSec + 0.5);
       return {
         ok: true,
-        message: this.state.superFeverActive ? '超極冷SUPER FEVER持続中！' : '極冷FEVER持続中！',
+        message: this.state.superFeverActive ? '超・極冷ラッシュ発動中！' : '極冷ラッシュ発動中！',
       };
     }
 
     this.state.feverCharge = Math.min(100, this.state.feverCharge + 20);
-    if (this.state.feverCharge >= 100) {
-      this.state.feverCharge = 0;
-      this.state.feverRemainingSec = getFeverDurationSec(this.state);
-      const hasMasterTune = this.state.machines.some((m) => m.masterTuneRemaining > 0);
-      this.state.superFeverActive = hasMasterTune;
-      const mult = getActiveFeverMultiplier(this.state);
-      this.pendingEvents.push({
-        type: 'fever_started',
-        multiplier: mult,
-        superFever: hasMasterTune,
-      });
-    }
+    this.tryAutoTriggerFever();
     return { ok: true };
   }
 
@@ -855,20 +886,12 @@ export class GameSimulation {
     this.state.stats.totalRevenue += reward;
     this.state.stats.totalGoldenCansClaimed += 1;
 
-    // Also trigger or extend Fever!
+    // Also trigger or extend Auto-Fever!
     if (this.state.feverRemainingSec > 0) {
       const maxDur = getFeverDurationSec(this.state);
       this.state.feverRemainingSec = Math.min(maxDur + 10, this.state.feverRemainingSec + 10);
     } else {
-      this.state.feverCharge = 0;
-      this.state.feverRemainingSec = getFeverDurationSec(this.state);
-      const hasMasterTune = this.state.machines.some((m) => m.masterTuneRemaining > 0);
-      this.state.superFeverActive = hasMasterTune;
-      this.pendingEvents.push({
-        type: 'fever_started',
-        multiplier: getActiveFeverMultiplier(this.state),
-        superFever: hasMasterTune,
-      });
+      this.triggerFeverNow();
     }
 
     this.state.goldenCan.active = false;
@@ -941,20 +964,20 @@ export class GameSimulation {
       case 'machine-early': {
         state.started = true;
         state.era = 1;
-        state.cash = 420;
+        state.cash = 810;
         state.feverCharge = 0;
         state.feverRemainingSec = 0;
         state.machines[0].mods.ledCanopy = true;
         state.machines[0].stock = 10;
-        state.machines[0].uncollectedCash = 390;
+        state.machines[0].uncollectedCash = 0;
         state.machines[0].lifetimeSold = 8;
         state.machines[0].lifetimeRevenue = 1200;
-        state.machines[0].manualCollects = 2;
+        state.machines[0].manualCollects = 0;
         state.machines[0].manualRestocks = 2;
         state.stats.totalSold = 8;
         state.stats.totalRevenue = 1200;
         state.stats.totalManualVends = 4;
-        state.stats.totalManualCollects = 2;
+        state.stats.totalManualCollects = 0;
         state.stats.totalManualRestocks = 2;
         state.stats.playTimeSec = 18;
         break;
@@ -963,11 +986,11 @@ export class GameSimulation {
       case 'door-open-restock': {
         state.started = true;
         state.era = 1;
-        state.cash = 950;
+        state.cash = 1230;
         const maxStock = computeMachineMaxStock(state, state.machines[0]);
         state.machines[0].doorOpen = true;
         state.machines[0].stock = Math.max(16, Math.floor(maxStock * 0.65));
-        state.machines[0].uncollectedCash = 280;
+        state.machines[0].uncollectedCash = 0;
         state.machines[0].lifetimeSold = 14;
         state.machines[0].lifetimeRevenue = 2030;
         state.stats.totalSold = 14;
@@ -995,7 +1018,7 @@ export class GameSimulation {
           'station',
           'smart',
           { ledCanopy: true, icReader: true },
-          ['craft_cola', 'matcha_latte', 'energy_gold', 'cider_spark'],
+          undefined,
           38,
         );
         m2.unlockedAtSec = 30;
@@ -1029,7 +1052,7 @@ export class GameSimulation {
           'alley',
           'twin',
           { ledCanopy: true, sideSignboard: true, icReader: true, dualChute: true, legendPlaque: true },
-          ['nano_electrolyte', 'plasma_tea', 'coffee_black', 'energy_gold'],
+          undefined,
           96,
         );
         m1.lifetimeSold = 1850;
@@ -1039,28 +1062,28 @@ export class GameSimulation {
           'station',
           'twin',
           { ledCanopy: true, icReader: true, dualChute: true },
-          ['craft_cola', 'energy_gold', 'nano_electrolyte', 'plasma_tea'],
+          undefined,
           110,
         );
         addSiteMachine(
           'arcade',
           'smart',
           { ledCanopy: true, sideSignboard: true, icReader: true },
-          ['matcha_latte', 'craft_cola', 'nano_electrolyte', 'green_tea'],
+          undefined,
           68,
         );
         addSiteMachine(
           'office',
           'twin',
           { ledCanopy: true, icReader: true, dualChute: true, coolingUnit: true },
-          ['energy_gold', 'nano_electrolyte', 'plasma_tea', 'coffee_black'],
+          undefined,
           120,
         );
         const m5 = addSiteMachine(
           'bayfront',
           'twin',
           { ledCanopy: true, sideSignboard: true, icReader: true, dualChute: true, coolingUnit: true },
-          ['nano_electrolyte', 'plasma_tea', 'energy_gold', 'craft_cola'],
+          undefined,
           140,
         );
         state.selectedMachineId = m5.id;
@@ -1096,13 +1119,7 @@ export class GameSimulation {
         state.globalUpgrades.cosmicChassisUnlock = 1;
         state.globalUpgrades.hyperFeverCore = 1;
 
-        const era5Slots: [DrinkId, DrinkId, DrinkId, DrinkId] = [
-          'galaxy_drop',
-          'aurora_nectar',
-          'quantum_espresso',
-          'nebula_ramune',
-        ];
-        const m1 = addSiteMachine('alley', 'cosmic', allModsTrue(), era5Slots, 1800);
+        const m1 = addSiteMachine('alley', 'cosmic', allModsTrue(), undefined, 1800);
         m1.lifetimeSold = 120000;
         m1.lifetimeRevenue = 82_000_000_000;
 
@@ -1111,11 +1128,11 @@ export class GameSimulation {
             site.id,
             site.era >= 5 ? 'cosmic' : 'cyber',
             allModsTrue(),
-            era5Slots,
+            undefined,
             1600,
           );
         }
-        const m8 = addSiteMachine('nexus', 'cosmic', allModsTrue(), era5Slots, 2500);
+        const m8 = addSiteMachine('nexus', 'cosmic', allModsTrue(), undefined, 2500);
         m8.lifetimeSold = 180000;
         m8.lifetimeRevenue = 290_000_000_000;
 
@@ -1138,7 +1155,7 @@ export class GameSimulation {
         state.started = true;
         state.era = 5;
         state.cash = 120_000_000_000;
-        state.feverCharge = 100;
+        state.feverCharge = 88;
         state.feverRemainingSec = 0;
         state.superFeverActive = false;
         state.globalUpgrades.speedLoader = 5;
@@ -1165,15 +1182,15 @@ export class GameSimulation {
           'alley',
           'cosmic',
           allModsTrue(),
-          ['galaxy_drop', 'aurora_nectar', 'quantum_espresso', 'coffee_black'],
+          undefined,
           1600,
         );
         m1.customName = '1号機「あけぼの角」';
-        m1.masterTuneRemaining = 52;
+        m1.masterTuneRemaining = 0;
         m1.lifetimeSold = 148000;
         m1.lifetimeRevenue = 96_000_000_000;
         m1.manualRestocks = 46;
-        m1.manualCollects = 31;
+        m1.manualCollects = 0;
 
         for (const site of SITES.slice(1)) {
           addSiteMachine(site.id, 'cyber', { ledCanopy: true, icReader: true, dronePad: true });
@@ -1183,7 +1200,7 @@ export class GameSimulation {
         state.stats.totalRevenue = 380_000_000_000;
         state.stats.totalManualVends = 72;
         state.stats.totalManualRestocks = 64;
-        state.stats.totalManualCollects = 45;
+        state.stats.totalManualCollects = 0;
         state.stats.playTimeSec = 540;
         break;
       }

@@ -83,7 +83,7 @@ async function run() {
     let summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
     assert(summary.started === true && summary.viewMode === 'machine', 'Game should transition to active machine view');
 
-    // Minute-1 progressive disclosure check: 4 crisp dock buttons (vend/restock/collect/drawer), no door-btn/fever/map/switcher/era-plate
+    // Minute-1 progressive disclosure check: 2 crisp dock buttons (vend/drawer), zero restock/collect/fever/goal/news clutter
     const starterUiState = await page.evaluate(() => {
       const visibleDockButtons = Array.from(document.querySelectorAll('.jh-dock-console button')).filter(
         (b) => b.getBoundingClientRect().width > 0,
@@ -94,65 +94,39 @@ async function run() {
       };
       return {
         visibleDockCount: visibleDockButtons.length,
-        hasDoorBtn: Boolean(document.querySelector('[data-role="door-btn"]')),
-        feverHidden: isHidden('[data-role="fever-btn"]'),
+        hasPrunedControls: Boolean(
+          document.querySelector('[data-role="restock-btn"], [data-role="collect-btn"], [data-role="fever-btn"], [data-role="goal-btn"], .jh-news-toast'),
+        ),
         mapHidden: isHidden('[data-role="map-toggle"]'),
         switcherHidden: isHidden('[data-role="switcher"]'),
         eraPlateHidden: isHidden('[data-role="era-plate"]'),
         guideStepText: document.querySelector('[data-role="guide-step"]')?.textContent?.trim() ?? '',
       };
     });
-    assert(starterUiState.visibleDockCount === 4, `Expected 4 starter dock buttons, got ${starterUiState.visibleDockCount}`);
-    assert(!starterUiState.hasDoorBtn, 'Separate door-btn must not exist');
-    assert(starterUiState.feverHidden && starterUiState.mapHidden && starterUiState.switcherHidden && starterUiState.eraPlateHidden,
+    assert(starterUiState.visibleDockCount === 2, `Expected 2 starter dock buttons, got ${starterUiState.visibleDockCount}`);
+    assert(!starterUiState.hasPrunedControls, 'Pruned controls (restock/collect/fever/goal/news) must not exist in DOM');
+    assert(starterUiState.mapHidden && starterUiState.switcherHidden && starterUiState.eraPlateHidden,
       `Starter HUD should hide advanced controls: ${JSON.stringify(starterUiState)}`);
-    assert(starterUiState.guideStepText === 'STEP 1/3', `Expected STEP 1/3 guide, got "${starterUiState.guideStepText}"`);
-    console.log('✓ Minute-1 uncluttered 4-button dock & STEP 1/3 verified');
+    assert(starterUiState.guideStepText === 'STEP 1/2', `Expected STEP 1/2 guide, got "${starterUiState.guideStepText}"`);
+    console.log('✓ Minute-1 uncluttered 2-button dock & STEP 1/2 verified');
 
-    // STEP 1 -> tap ガコンと売る (vend-btn) -> direct cash earn & combo -> STEP 2
+    // STEP 1 -> tap ガコンと売る (vend-btn) -> direct cash earn (uncollectedCash === 0) -> STEP 2/2 + 1-Tap Quick-Buy
     const cashBeforeVend = summary.cash;
     await page.locator('[data-role="vend-btn"]').click();
     await page.locator('[data-role="vend-btn"]').click();
     await page.waitForFunction(
-      () => document.querySelector('[data-role="guide-step"]')?.textContent?.trim() === 'STEP 2/3',
+      () => document.querySelector('[data-role="guide-step"]')?.textContent?.trim() === 'STEP 2/2',
       null,
       { timeout: 10_000 },
     );
     summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
-    assert(summary.cash > cashBeforeVend, 'Step 1 vend-btn should immediately earn cash');
-
-    // STEP 2 -> hold free restock-btn -> door opens, cans stock for FREE (cash never drops), door auto-closes -> STEP 3
-    const cashBeforeRestock = summary.cash;
-    const beforeStock = summary.selectedMachineStock;
-    const restockBox = await page.locator('[data-role="restock-btn"]').boundingBox();
-    assert(restockBox && restockBox.height >= 44, 'Restock button height >= 44px');
-    await page.mouse.move(restockBox.x + restockBox.width / 2, restockBox.y + restockBox.height / 2);
-    await page.mouse.down();
-    await page.waitForFunction(
-      () => {
-        const s = window.__THREE_GAME_TEST_HOOKS__?.getStateSummary();
-        return Boolean(s && s.selectedMachineDoorOpen === true && s.selectedMachineStock >= 20);
-      },
-      null,
-      { timeout: 10_000 },
-    );
-    await page.mouse.up();
-    await page.waitForFunction(
-      () =>
-        window.__THREE_GAME_TEST_HOOKS__?.getStateSummary()?.selectedMachineDoorOpen === false &&
-        document.querySelector('[data-role="guide-step"]')?.textContent?.trim() === 'STEP 3/3',
-      null,
-      { timeout: 12_000 },
-    );
-    summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
-    assert(summary.cash >= cashBeforeRestock, 'Free restock must NOT deduct player cash');
-    assert(summary.selectedMachineStock > beforeStock || summary.selectedMachineStock >= summary.selectedMachineMaxStock,
-      'Manual restock should fill cans cleanly');
+    assert(summary.cash > cashBeforeVend, 'Step 1 vend-btn should immediately deposit cash');
+    assert(summary.selectedMachineUncollected === 0, 'All sales must pay directly into cash (uncollectedCash === 0)');
     const quickBuyVisible = await page.locator('[data-role="quick-buy"]:not(.is-hidden)').count();
-    assert(quickBuyVisible === 1, '1-Tap Quick-Buy strip should appear at STEP 3/3');
-    console.log('✓ STEP 1 -> 2 -> 3 onboarding, free restock & 1-Tap Quick-Buy verified');
+    assert(quickBuyVisible === 1, '1-Tap Quick-Buy strip should appear at STEP 2/2');
+    console.log('✓ STEP 1 -> 2 onboarding, direct cash & 1-Tap Quick-Buy verified');
 
-    // STEP 3 -> Open curated 強化 drawer: expansion tab hidden, ZERO future-era spoilers, buy first mod and verify honest >= 1.5x revenue jump
+    // STEP 2 -> Open unified 強化 drawer: expansion hidden, ZERO spoilers, ZERO drink picker / coin-box, buy ledCanopy (+55%)
     await page.locator('[data-role="drawer-btn"]').click();
     await page.waitForSelector('.jh-drawer.is-open', { state: 'visible', timeout: 5_000 });
     const drawerCheck = await page.evaluate(() => {
@@ -161,16 +135,20 @@ async function run() {
       return {
         expansionHidden: !expBtn || expBtn.classList.contains('is-hidden'),
         hasSpoilers: /宇宙パワー|ワープ|空飛ぶドローン|ホログラム/.test(bodyText),
+        hasObsoleteTerms: /コイン箱|売るドリンクを選ぶ|自動入金/.test(bodyText),
+        hasUnifiedTitle: bodyText.includes('強化リスト'),
       };
     });
     assert(drawerCheck.expansionHidden, 'Expansion tab must stay hidden at start of Era 1');
     assert(!drawerCheck.hasSpoilers, 'Era 1 upgrade drawer must NOT spoil future Era 4-5 items');
+    assert(!drawerCheck.hasObsoleteTerms, 'Drawer must not contain obsolete coin-box / drink-picker terms');
+    assert(drawerCheck.hasUnifiedTitle, 'Drawer should display unified 強化リスト');
 
     const rateBefore = summary.machineRevenuePerSec;
     const modsBefore = summary.selectedMachineModsCount;
     await page.locator('[data-action="buy-mod"][data-mod="ledCanopy"]').click();
     await page.waitForFunction(
-      () => !document.querySelector('[data-role="goal-btn"]')?.classList.contains('is-hidden'),
+      () => document.querySelector('[data-role="guide-btn"]')?.classList.contains('is-hidden'),
       null,
       { timeout: 8_000 },
     );
@@ -180,20 +158,21 @@ async function run() {
       summary.machineRevenuePerSec >= rateBefore * 1.45,
       `Honest math: ledCanopy (+55%) must visibly boost revenue/s (before=${rateBefore}, after=${summary.machineRevenuePerSec})`,
     );
-    console.log('✓ Curated spoiler-free Era 1 drawer & honest +55% upgrade jump verified');
+    console.log('✓ Unified spoiler-free Era 1 drawer & honest +55% upgrade jump verified');
 
-    // Verify rename works in 記録 tab
+    // Verify 記録 tab shows ミニ目標・実績 and ZERO rename/news clutter
     await page.locator('[data-tab="archive"]').click();
-    await page.waitForSelector('[data-role="rename-input"]', { state: 'visible', timeout: 5_000 });
-    await page.locator('[data-role="rename-input"]').fill('初代レジェンド1号機');
-    await page.locator('[data-action="save-rename"]').click();
-    await page.waitForFunction(
-      () => window.__THREE_GAME_TEST_HOOKS__?.getStateSummary()?.selectedMachineName === '初代レジェンド1号機',
-      null,
-      { timeout: 5_000 },
-    );
+    await page.waitForTimeout(150);
+    const archiveCheck = await page.evaluate(() => {
+      const bodyText = document.querySelector('[data-role="drawer-body"]')?.textContent ?? '';
+      return {
+        hasMilestones: bodyText.includes('ミニ目標・実績'),
+        hasRenameOrNews: Boolean(document.querySelector('[data-role="rename-input"], .jh-news-list')),
+      };
+    });
+    assert(archiveCheck.hasMilestones && !archiveCheck.hasRenameOrNews, `Archive tab check failed: ${JSON.stringify(archiveCheck)}`);
 
-    // Unlock Expansion + Fever + Multi-machine UI cleanly
+    // Unlock Expansion + Multi-machine UI cleanly
     await page.evaluate(() => {
       window.__THREE_GAME_TEST_HOOKS__.triggerAction('give-cash', 25000);
     });
@@ -213,8 +192,7 @@ async function run() {
             s.machinesCount === 2 &&
             s.selectedSiteId === 'station' &&
             !document.querySelector('[data-role="map-toggle"]')?.classList.contains('is-hidden') &&
-            !document.querySelector('[data-role="switcher"]')?.classList.contains('is-hidden') &&
-            !document.querySelector('[data-role="fever-btn"]')?.classList.contains('is-hidden'),
+            !document.querySelector('[data-role="switcher"]')?.classList.contains('is-hidden'),
         );
       },
       null,
@@ -232,22 +210,22 @@ async function run() {
     await page.waitForFunction(
       () => {
         const s = window.__THREE_GAME_TEST_HOOKS__?.getStateSummary();
-        return Boolean(s && s.selectedSiteId === 'alley' && s.selectedMachineName === '初代レジェンド1号機' && s.selectedMachineModsCount >= 1);
+        return Boolean(s && s.selectedSiteId === 'alley' && s.selectedMachineModsCount >= 1);
       },
       null,
       { timeout: 5_000 },
     );
     console.log('✓ Progressive Expansion, Network Map & Machine #1 return verified');
 
-    // Active play: Fever + Golden Can
+    // Active play: rapid ガコンと売る taps trigger Auto-Fever automatically (no fever button!) + Golden Can
     await page.locator('[data-role="map-toggle"]').click();
     await page.waitForTimeout(150);
-    for (let i = 0; i < 6; i++) {
-      await page.locator('[data-role="fever-btn"]').click();
+    for (let i = 0; i < 18; i++) {
+      await page.locator('[data-role="vend-btn"]').click({ force: true });
+      summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
+      if (summary.feverRemainingSec > 0) break;
     }
-    await page.waitForTimeout(150);
-    summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
-    assert(summary.feverRemainingSec > 0, 'Pumping unlocked fever button should activate Fever');
+    assert(summary.feverRemainingSec > 0, 'Rapid vend taps should automatically trigger 極冷ラッシュ (Auto-Fever)');
 
     await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.triggerAction('spawn-golden-can'));
     await page.waitForTimeout(150);
@@ -256,7 +234,7 @@ async function run() {
     await page.waitForTimeout(150);
     summary = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.getStateSummary());
     assert(summary.cash > cashBeforeGolden, 'Golden Can tap should award instant bonus cash');
-    console.log('✓ Fever & Golden Lucky Can interactions verified');
+    console.log('✓ Auto-Fever eruption & Golden Lucky Can interactions verified');
 
     // Anti-softlock recovery test
     const softlockRes = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__.triggerAction('force-softlock-state'));

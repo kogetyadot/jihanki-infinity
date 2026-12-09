@@ -43,16 +43,24 @@ export function createEmptyGlobalUpgrades(): Record<GlobalUpgradeId, number> {
   return upgrades;
 }
 
-export function getDefaultSlotsForEra(era: EraId): [DrinkId, DrinkId, DrinkId, DrinkId] {
-  const matching = DRINKS.filter((d) => d.era === era);
-  const available = DRINKS.filter((d) => d.era <= era);
-  const pool = matching.length >= 4 ? matching : available.slice(-4);
+export function getBestSlotsForUnlockedDrinks(
+  unlockedDrinkIds: DrinkId[],
+  era: EraId,
+): [DrinkId, DrinkId, DrinkId, DrinkId] {
+  const unlockedSet = new Set<DrinkId>(unlockedDrinkIds);
+  const pool = DRINKS.filter((d) => d.era <= era || unlockedSet.has(d.id))
+    .sort((a, b) => b.basePrice - a.basePrice)
+    .slice(0, 4);
   return [
-    pool[0]?.id ?? 'coffee_black',
-    pool[1]?.id ?? pool[0]?.id ?? 'cider_spark',
-    pool[2]?.id ?? pool[0]?.id ?? 'corn_soup',
-    pool[3]?.id ?? pool[0]?.id ?? 'green_tea',
+    pool[0]?.id ?? 'corn_soup',
+    pool[1]?.id ?? pool[0]?.id ?? 'green_tea',
+    pool[2]?.id ?? pool[0]?.id ?? 'cider_spark',
+    pool[3]?.id ?? pool[0]?.id ?? 'coffee_black',
   ];
+}
+
+export function getDefaultSlotsForEra(era: EraId): [DrinkId, DrinkId, DrinkId, DrinkId] {
+  return getBestSlotsForUnlockedDrinks([], era);
 }
 
 export function createMachineState(
@@ -90,7 +98,7 @@ export function createMachineState(
 export function createInitialGameState(): GameState {
   const machine1 = createMachineState('alley', 1, 0, 1);
   machine1.stock = 18;
-  machine1.uncollectedCash = 150;
+  machine1.uncollectedCash = 0;
   return {
     version: CURRENT_SAVE_VERSION,
     started: false,
@@ -350,12 +358,19 @@ export function sanitizeLoadedState(raw: unknown): GameState | null {
   }
   state.unlockedDrinkIds = Array.from(unlockedSet);
 
+  const bestSlots = getBestSlotsForUnlockedDrinks(state.unlockedDrinkIds, state.era);
   for (const m of state.machines) {
+    // Migrate legacy hopper cash straight into player cash so returning players lose nothing
+    if (m.uncollectedCash > 0) {
+      state.cash += m.uncollectedCash;
+      m.uncollectedCash = 0;
+    }
+    m.masterTuneRemaining = 0;
+    m.slots = [...bestSlots] as [DrinkId, DrinkId, DrinkId, DrinkId];
     const metrics = computeMachineMetrics(state, m);
     m.maxStock = metrics.maxStock;
     m.hopperCapacity = metrics.hopperCapacity;
     m.stock = Math.min(m.stock, metrics.maxStock);
-    m.uncollectedCash = Math.min(m.uncollectedCash, metrics.hopperCapacity);
   }
 
   return state;
@@ -386,8 +401,6 @@ interface OfflineMachineBreakdown {
   sold: number;
   remainingStock: number;
   directCash: number;
-  hopperAdded: number;
-  welcomeBonus: number;
   netRevenue: number;
 }
 
@@ -408,7 +421,6 @@ function evaluateOffline(
   let totalSoldBottles = 0;
   let anyAutoRestock = false;
   let anyStockLimited = false;
-  let anyDirectCollect = false;
 
   for (const machine of state.machines) {
     const metrics = computeMachineMetrics(state, machine, { ignoreFever: true });
@@ -437,18 +449,9 @@ function evaluateOffline(
     const wholesaleCost = restockedNeeded * metrics.wholesalePerBottle;
     const netRevenue = Math.max(0, gross - wholesaleCost);
 
-    const directCash = netRevenue * metrics.autoCollectRatio;
-    if (metrics.autoCollectRatio > 0) anyDirectCollect = true;
-
-    const hopperRoom = Math.max(0, metrics.hopperCapacity - machine.uncollectedCash);
-    const hopperAdded = Math.min(hopperRoom, Math.max(0, netRevenue - directCash));
-
-    // Small welcome bonus if early-game stock existed and no auto-collection was active yet
-    const welcomeBonus =
-      sold > 0 && directCash === 0 ? Math.min(350, Math.max(30, Math.round(gross * 0.15))) : 0;
-
-    const machineEarned = directCash + hopperAdded + welcomeBonus;
-    totalEarnedCash += machineEarned;
+    // All offline sales deposit 100% directly into player cash
+    const directCash = netRevenue;
+    totalEarnedCash += directCash;
     totalSoldBottles += sold;
 
     perMachine.push({
@@ -456,9 +459,7 @@ function evaluateOffline(
       sold,
       remainingStock,
       directCash,
-      hopperAdded,
-      welcomeBonus,
-      netRevenue: netRevenue + welcomeBonus,
+      netRevenue,
     });
   }
 
@@ -466,15 +467,13 @@ function evaluateOffline(
     return null;
   }
 
-  let automationNote = '自動補充と電子決済が稼働し、不在中も収益を積み上げました！';
+  let automationNote = '自動補充が稼働し、不在中の売上がすべて所持金に入りました！';
   if (hasQuantum) {
     automationNote = '量子転送ネットワークにより全拠点が100%フル稼働しました！';
   } else if (!anyAutoRestock) {
-    automationNote = '残っていた在庫を販売しました（自動補充を導入すると放置収益が激増します）。';
-  } else if (!anyDirectCollect) {
-    automationNote = '自動補充スタッフが稼働しました！硬貨投入口に売上が貯まっています。';
+    automationNote = '残っていた在庫の売上が所持金に入りました（自動補充を導入すると放置収益が激増します）。';
   } else if (anyStockLimited) {
-    automationNote = '一部拠点は自動補充が稼働し、堅実に売上を確保しました。';
+    automationNote = '一部拠点は自動補充が稼働し、売上がすべて所持金に入りました。';
   }
 
   return {
@@ -502,10 +501,10 @@ export function applyOfflineProgress(state: GameState, elapsedSec: number): Offl
     const machine = state.machines.find((m) => m.id === item.machineId);
     if (!machine) continue;
     machine.stock = item.remainingStock;
-    machine.uncollectedCash += item.hopperAdded;
+    machine.uncollectedCash = 0;
     machine.lifetimeSold += item.sold;
     machine.lifetimeRevenue += item.netRevenue;
-    state.cash += item.directCash + item.welcomeBonus;
+    state.cash += item.directCash;
     state.stats.totalSold += item.sold;
     state.stats.totalRevenue += item.netRevenue;
   }
